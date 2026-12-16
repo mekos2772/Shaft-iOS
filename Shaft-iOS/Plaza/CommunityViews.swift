@@ -45,6 +45,7 @@ struct CommunityNotification: Decodable, Identifiable {
     let actorCount: Int?
     let extraActors: [Actor]?
     let groupedIds: [String]?
+    let category: String?
     let postId: Int64?
     let artlistId: Int64?
     let snippet: String?
@@ -172,12 +173,14 @@ final class CommunityState {
     private(set) var busy: Set<Int64> = []
     private(set) var followRevision = 0
     private var unreadVersion = 0
+    private var pendingReads = 0
     private var lastUnreadRefresh: Date?
 
     func activate(_ uid: Int64) {
         guard owner != uid else { return }
         owner = uid
         unread = nil
+        pendingReads = 0
         revisions = [:]
         relationships = [:]
         busy = []
@@ -189,7 +192,7 @@ final class CommunityState {
     func refreshUnread(_ uid: Int64, force: Bool = false) async {
         guard uid == plazaCurrentUID() else { return }
         activate(uid)
-        guard uid > 0, force || lastUnreadRefresh.map({ Date().timeIntervalSince($0) >= 20 }) != false else { return }
+        guard uid > 0, pendingReads == 0, force || lastUnreadRefresh.map({ Date().timeIntervalSince($0) >= 20 }) != false else { return }
         let version = beginUnreadRequest()
         if let value = try? await ArtlistAPI().communityUnread(owner: uid) {
             applyUnread(value, owner: uid, version: version)
@@ -202,9 +205,52 @@ final class CommunityState {
     }
 
     func applyUnread(_ value: CommunityUnread, owner uid: Int64, version: Int) {
-        guard uid == owner, uid == plazaCurrentUID(), version == unreadVersion, !Task.isCancelled else { return }
+        guard uid == owner, uid == plazaCurrentUID(), version == unreadVersion, pendingReads == 0, !Task.isCancelled else { return }
         unread = value
         lastUnreadRefresh = .now
+    }
+
+    // A receipt belongs to the signed-in session, so popping the inbox must not cancel it.
+    func acknowledge(_ page: CommunityInboxPage, category: CommunityCategory, uid: Int64) {
+        guard uid > 0, uid == owner, uid == plazaCurrentUID() else { return }
+        let rows = page.items.filter { !$0.read }
+        let ids = Array(Set(rows.flatMap(\.readIDs)))
+        let count = page.unread.count(category)
+        let byID = page.unread.partial == true || (!ids.isEmpty && ids.count >= count && ids.count <= 200)
+        guard byID ? !ids.isEmpty : count > 0 else { return }
+
+        var counts = page.unread.byCategory ?? [:]
+        var total = page.unread.count(.all)
+        if byID {
+            total = max(0, total - ids.count)
+            for row in rows {
+                let key = row.category ?? category.rawValue
+                counts[key] = max(0, (counts[key] ?? 0) - row.readIDs.count)
+            }
+        } else if category == .all {
+            total = 0
+            counts = [:]
+        } else {
+            total = max(0, total - count)
+            counts[category.rawValue] = 0
+        }
+        unread = CommunityUnread(unreadCount: total, byCategory: counts, partial: page.unread.partial)
+        unreadVersion += 1
+        pendingReads += 1
+        Task {
+            do {
+                if byID {
+                    for start in stride(from: 0, to: ids.count, by: 200) {
+                        _ = try await ArtlistAPI().communityRead(owner: uid, category: nil, ids: Array(ids.dropFirst(start).prefix(200)))
+                    }
+                } else {
+                    _ = try await ArtlistAPI().communityRead(owner: uid, category: category, ids: nil)
+                }
+            } catch { /* The authoritative refresh below restores any unacknowledged counts. */ }
+            guard owner == uid, pendingReads > 0 else { return }
+            pendingReads -= 1
+            if pendingReads == 0 { await refreshUnread(uid, force: true) }
+        }
     }
 
     func seed(_ target: Int64, following: Bool, owner uid: Int64) {
@@ -474,6 +520,7 @@ struct CommunityInboxView: View {
             next = page.nextCursor == cursor ? nil : page.nextCursor
             loaded = true
             state.applyUnread(page.unread, owner: owner, version: unreadVersion)
+            if reset { state.acknowledge(page, category: selected, uid: owner) }
         } catch { if request == generation && !isCancellation(error) { failed = true } }
     }
 

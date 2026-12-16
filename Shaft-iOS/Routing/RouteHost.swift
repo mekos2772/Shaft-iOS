@@ -256,7 +256,20 @@ struct RouteHost: ViewModifier {
             case .followingNovels:
                 FollowingNovelsView()
             case .corpusLibrary:
-                CorpusLibraryView()
+                VaultHub()
+                    .environment(\.trustWorkFollowField, false)
+            case .vaultSearch(let query, let artists):
+                VaultSearch(initial: query, artists: artists)
+                    .environment(\.trustWorkFollowField, false)
+            case .vaultArtist(let id, let name):
+                VaultHub(selector: .artist(id), name: name)
+                    .environment(\.trustWorkFollowField, false)
+            case .vaultChannel(let channel):
+                CorpusTopicUpdatesView(tags: channel.tags, channel: channel)
+                    .environment(\.trustWorkFollowField, false)
+            case .discoveryRank(let rank):
+                DiscoveryRankPage(rank: rank)
+                    .environment(\.trustWorkFollowField, false)
             case .artlists(let mine):
                 ArtlistCatalogView(isMine: mine)
             case .artlistCatalog(let scope):
@@ -264,7 +277,7 @@ struct RouteHost: ViewModifier {
             case .artlistDetail(let id):
                 ArtlistDetailView(id: id)
             case .corpusTagDetail(let tag):
-                CorpusTagWorksView(tag: tag)
+                VaultHub(selector: .tag(tag))
                     .environment(\.trustWorkFollowField, false)
             case .corpusTopicAuthors(let tag):
                 CorpusTopicAuthorsView(tag: tag)

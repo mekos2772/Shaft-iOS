@@ -559,6 +559,9 @@ struct UserProfileView: View {
     /// in the 资料 tab, which we also have.
     private var moreMenu: some View {
         Menu {
+            NavigationLink(value: AppRoute.vaultArtist(id: userId, name: vm.user?.name ?? "")) {
+                Label(VaultCopy(tag: l10n.activeTag)("corpus_artist_works_menu_entry"), systemImage: "square.stack.3d.up")
+            }
             if (vm.profile?.totalIllusts ?? 0) > 0 {
                 Button {
                     jumpSheet = UserJumpRequest(

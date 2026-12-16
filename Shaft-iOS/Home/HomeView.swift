@@ -162,6 +162,7 @@ struct HomeView: View {
             .simultaneousGesture(DragGesture().onEnded { value in
                 let horizontal = leadingTranslation(value.translation.width)
                 if horizontal < -45, -horizontal > abs(value.translation.height) {
+                    if AppSettingsStore.shared.hapticGesturesEnable { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
                     setDrawer(false)
                 }
             })
@@ -176,6 +177,7 @@ struct HomeView: View {
             let edgeDistance = layoutDirection == .leftToRight ? value.startLocation.x : width - value.startLocation.x
             if currentPathIsEmpty, edgeDistance <= 24, horizontal > 45,
                horizontal > abs(value.translation.height) {
+                if AppSettingsStore.shared.hapticGesturesEnable { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
                 setDrawer(true)
             }
         }

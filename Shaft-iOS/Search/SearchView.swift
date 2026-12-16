@@ -208,6 +208,7 @@ struct SearchView: View {
     private var landing: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                VaultSearchEntry(query: word).padding(.horizontal, 16).padding(.top, 12)
                 if !pinned.tags.isEmpty { pinnedSection }
                 if !history.entries.isEmpty { historySection }
                 discoverSection
@@ -875,7 +876,7 @@ final class SearchResultsViewModel {
     @ObservationIgnored private var userGeneration = 0
     @ObservationIgnored private var illustHasLoaded = false
     @ObservationIgnored private var novelHasLoaded = false
-    @ObservationIgnored private var userHasLoaded = false
+    private(set) var userHasLoaded = false
     @ObservationIgnored private var illustLoadTask: Task<Void, Never>?
     @ObservationIgnored private var novelLoadTask: Task<Void, Never>?
     @ObservationIgnored private var userLoadTask: Task<Void, Never>?
@@ -1319,7 +1320,11 @@ struct SearchResultsView: View {
                 isLoading: vm.isLoadingUsers,
                 onLoadMore: { await vm.loadMoreUsers() },
                 hasMore: vm.userNext != nil
-            ).tag(Section.user)
+            ).overlay(alignment: .top) {
+                if vm.userHasLoaded && vm.users.isEmpty && !vm.isLoadingUsers && vm.errorMessage == nil {
+                    VaultSearchEntry(query: word, fallback: true).padding(16)
+                }
+            }.tag(Section.user)
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .nativeScrollBar(.top) {
@@ -1511,14 +1516,14 @@ struct SearchResultsView: View {
         let display = SearchTerms.displayName(terms)
         if let current = pinnedMatch {
             pinnedStore.unpin(current.name)
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            if AppSettingsStore.shared.hapticOutcomesEnable { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
             animatePin(from: 0.85, pinned: false)
             withAnimation { pinSnack = PinSnack(message: String(format: l10n.t(.searchUnpinnedSnack), display), restore: current) }
         } else {
             // Card preview: the first three illustration results on screen.
             let previews = vm.illusts.prefix(3).compactMap { $0.imageUrls?.squareMedium ?? $0.imageUrls?.medium }
             pinnedStore.pin(terms: terms, previewURLs: previews)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if AppSettingsStore.shared.hapticOutcomesEnable { UINotificationFeedbackGenerator().notificationOccurred(.success) }
             animatePin(from: 0.6, pinned: true)
             withAnimation { pinSnack = PinSnack(message: String(format: l10n.t(.searchPinnedSnack), display), restore: nil) }
         }

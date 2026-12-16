@@ -480,6 +480,7 @@ private struct SettingsCategoryView: View {
     @State private var showNotAvailable = false
     @State private var showImageHostPicker = false
     @State private var showTagLegibility = false
+    @State private var showHaptics = false
     @State private var tagLegibility = TagLegibility.shared
     @State private var showCustomImageHost = false
     @State private var showImageHostEmpty = false
@@ -566,6 +567,7 @@ private struct SettingsCategoryView: View {
             Text(l10n.t(validNovelFilter(filter, value: novelFilterValue)
                         ? .settingsNovelFilterInput : .settingsNovelFilterInvalid))
         }
+        .sheet(isPresented: $showHaptics) { HapticSettingsSheet() }
         .sheet(isPresented: $showTagLegibility) {
             TagLegibilitySheet().presentationDetents([.medium, .large])
         }
@@ -759,6 +761,13 @@ private struct SettingsCategoryView: View {
             let copy = PlazaCopy(tag: l10n.activeTag)
             hintToggle(copy.text("show_followed_author_badge_setting"), copy.text("show_followed_author_badge_desc"),
                        isOn: $st.showFollowedAuthorBadge)
+            let haptic = VaultCopy(tag: l10n.activeTag)
+            let enabled = [st.hapticControlsEnable, st.hapticGesturesEnable, st.hapticContentSettledEnable,
+                           st.hapticOutcomesEnable, st.scrollEdgeHapticEnable, st.likeHapticEnable].filter { $0 }.count
+            actionRow(haptic("setting_haptic_feedback"), hint: haptic("setting_haptic_feedback_desc"),
+                      value: enabled == 0 ? haptic("setting_haptic_feedback_summary_off") : "\(enabled) / 6") {
+                showHaptics = true
+            }.settingRow("haptics")
             // 标签原文亮暗度：白天 / 黑暗各一条，右侧同时显示两条（白天「压暗」、黑暗「提亮」）
             actionRow(l10n.t(.tagLegibilityBoost), value: String(format: "%@ · %@",
                 TagLegibilitySheet.label(dark: false, value: tagLegibility.light, l10n: l10n),
@@ -1299,5 +1308,62 @@ private extension View {
     func settingRow(_ id: String) -> some View {
         containerValue(\.settingsRowID, id)
             .accessibilityIdentifier("setting-\(id)")
+    }
+}
+
+private struct HapticSettingsSheet: View {
+    @State private var settings = AppSettingsStore.shared
+    @Environment(OnboardingStore.self) private var language
+    @Environment(\.dismiss) private var dismiss
+    private var copy: VaultCopy { .init(tag: language.activeTag) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(copy("setting_haptic_feedback_dialog_hint")).font(.footnote).foregroundStyle(.secondary)
+                    HStack {
+                        Button(copy("setting_haptic_all_off")) { setAll(false) }
+                        Spacer()
+                        Button(copy("setting_haptic_all_on")) { setAll(true) }
+                    }.buttonStyle(.borderless)
+                }
+                Section(copy("setting_haptic_group_basic")) {
+                    row("controls", $settings.hapticControlsEnable)
+                    row("gestures", $settings.hapticGesturesEnable)
+                }
+                Section(copy("setting_haptic_group_content")) {
+                    row("content_settled", $settings.hapticContentSettledEnable)
+                    row("outcomes", $settings.hapticOutcomesEnable)
+                }
+                Section(copy("setting_haptic_group_linked")) {
+                    row("scroll_edge", $settings.scrollEdgeHapticEnable)
+                    row("like", $settings.likeHapticEnable)
+                }
+            }.navigationTitle(copy("setting_haptic_feedback")).navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button { dismiss() } label: { Image(systemName: "checkmark") }
+                    }
+                }
+        }
+    }
+
+    private func row(_ key: String, _ value: Binding<Bool>) -> some View {
+        Toggle(isOn: value) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(copy("setting_haptic_item_" + key))
+                Text(copy("setting_haptic_item_" + key + "_desc")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func setAll(_ enabled: Bool) {
+        settings.hapticControlsEnable = enabled
+        settings.hapticGesturesEnable = enabled
+        settings.hapticContentSettledEnable = enabled
+        settings.hapticOutcomesEnable = enabled
+        settings.scrollEdgeHapticEnable = enabled
+        settings.likeHapticEnable = enabled
     }
 }

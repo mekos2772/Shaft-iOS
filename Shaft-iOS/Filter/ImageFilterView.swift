@@ -188,7 +188,7 @@ struct ImageFilterView: View {
                 .onChanged { _ in
                     guard model.load == .ready, !holding else { return }
                     holdOriginal(true)
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if AppSettingsStore.shared.hapticGesturesEnable { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                 }
                 .onEnded { _ in if holding { holdOriginal(false) } }
         )
@@ -311,7 +311,7 @@ struct ImageFilterView: View {
                         thumb: model.thumbs[preset.ordinal],
                         chosen: model.state.preset == preset
                     ) {
-                        if model.state.preset != preset { UISelectionFeedbackGenerator().selectionChanged() }
+                        if AppSettingsStore.shared.hapticControlsEnable, model.state.preset != preset { UISelectionFeedbackGenerator().selectionChanged() }
                         model.selectPreset(preset)
                     }
                     .id(preset)
@@ -448,7 +448,7 @@ struct ImageFilterView: View {
         switch result {
         case .saved:
             flashStage()
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if AppSettingsStore.shared.hapticOutcomesEnable { UINotificationFeedbackGenerator().notificationOccurred(.success) }
             show(toast: l10n.t(.imageFilterSavedToast))
             savedLabel = true
             savedLabelTask?.cancel()
@@ -773,7 +773,7 @@ struct FilterSliderRow: View {
                 .lineLimit(1)
                 .frame(minWidth: 56, alignment: .leading)
             FilterM3Slider(value: clamped, from: from, to: 100, centered: bipolar, enabled: enabled) { v in
-                if bipolar && v == 0 { UISelectionFeedbackGenerator().selectionChanged() }
+                if AppSettingsStore.shared.hapticControlsEnable, bipolar && v == 0 { UISelectionFeedbackGenerator().selectionChanged() }
                 onChange(v)
             }
             .accessibilityLabel("\(title) \(Self.signed(clamped, bipolar))")

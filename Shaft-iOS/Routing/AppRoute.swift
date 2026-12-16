@@ -97,6 +97,10 @@ enum AppRoute: Hashable, Codable, Sendable {
     case pixivComic
     case niceFriendWorks
     case followingNovels
+    case vaultSearch(query: String = "", artists: Bool = false)
+    case vaultArtist(id: Int64, name: String)
+    case vaultChannel(VaultChannel)
+    case discoveryRank(DiscoveryRank)
     case corpusLibrary
     case artlists(mine: Bool)
     case artlistCatalog(ArtlistScope)

@@ -18,7 +18,11 @@ final class MuteStore {
     private let mutedNovelKey = "muted_novel_ids_v1"
     private let hideR18Key = "content_hide_r18_v1"
     private let waterfallColumnsKey = "ui_waterfall_columns_v1"
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let allowedTagKey = "allowed_tags_v1"
+    private let pausedAllowKey = "paused_allowed_tags_v1"
+    private(set) var allowedTags: Set<String> = []
+    private(set) var pausedAllowedTags: Set<String> = []
 
     /// Tags that mark a work as R-18/R-18G. Pixiv tags are stable strings.
     private static let r18Tags: Set<String> = ["R-18", "R-18G"]
@@ -35,7 +39,10 @@ final class MuteStore {
     }
     var waterfallColumns: Int = 2
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        allowedTags = Set(defaults.stringArray(forKey: allowedTagKey) ?? [])
+        pausedAllowedTags = Set(defaults.stringArray(forKey: pausedAllowKey) ?? [])
         if let arr = defaults.array(forKey: mutedUserKey) as? [Int] {
             mutedUserIDs = Set(arr.map { Int64($0) })
         } else if let arr = defaults.array(forKey: mutedUserKey) as? [Int64] {
@@ -74,8 +81,10 @@ final class MuteStore {
         temporaryHideR18 = nil
     }
 
-    func mergeBackup(users: Set<Int64>, tags: Set<String>, illusts: Set<Int64>, novels: Set<Int64>) {
-        mutedUserIDs.formUnion(users); mutedTags.formUnion(tags)
+    func mergeBackup(users: Set<Int64>, tags: Set<String>, allowed: Set<String> = [], illusts: Set<Int64>, novels: Set<Int64>) {
+        mutedUserIDs.formUnion(users)
+        for tag in tags { applySyncTag(tag) }
+        for tag in allowed { applyAllowedTag(tag, effective: true) }
         mutedIllustIDs.formUnion(illusts); mutedNovelIDs.formUnion(novels)
         defaults.set(mutedUserIDs.sorted(), forKey: mutedUserKey)
         defaults.set(mutedTags.sorted(), forKey: mutedTagKey)
@@ -115,7 +124,8 @@ final class MuteStore {
     /// muted-tag rules? Same whole-name rule as the work tag filter.
     func isTagNameMuted(_ name: String?) -> Bool {
         guard let name, !name.isEmpty else { return false }
-        return mutedTags.contains(name)
+        if hideR18 && Self.r18Tags.contains(name) { return true }
+        return !hasAllowedTag(named: name) && mutedTags.contains(name)
     }
 
     /// Hot tags minus the muted ones — filtered at render time so muting /
@@ -134,11 +144,47 @@ final class MuteStore {
         CloudSyncManager.shared.notifyLocalChange(.mutes)
     }
 
-    func toggleTag(_ tag: String) {
-        if mutedTags.contains(tag) { mutedTags.remove(tag) }
-        else { mutedTags.insert(tag) }
-        defaults.set(Array(mutedTags), forKey: mutedTagKey)
+    private func persistAllowList() {
+        defaults.set(allowedTags.sorted(), forKey: allowedTagKey)
+        defaults.set(pausedAllowedTags.sorted(), forKey: pausedAllowKey)
+    }
+
+    func applyAllowedTag(_ tag: String, effective: Bool?) {
+        let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.lowercased()
+        guard !normalized.isEmpty else { return }
+        allowedTags = allowedTags.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != normalized }
+        pausedAllowedTags = pausedAllowedTags.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != normalized }
+        if effective == true { allowedTags.insert(trimmed) }
+        if effective == false { pausedAllowedTags.insert(trimmed) }
+        persistAllowList()
+    }
+
+    func changeTag(_ original: String?, to value: String?, allow: Bool) {
+        if let original {
+            if allow { allowedTags.remove(original) } else { mutedTags.remove(original) }
+        }
+        if let value {
+            if allow {
+                removeSyncTag(normalizedLowercase: value.lowercased())
+                applyAllowedTag(value, effective: true)
+            } else {
+                applyAllowedTag(value, effective: nil)
+                applySyncTag(value)
+            }
+        }
+        persistAllowList()
+        defaults.set(mutedTags.sorted(), forKey: mutedTagKey)
         CloudSyncManager.shared.notifyLocalChange(.mutes)
+    }
+
+    func hasAllowedTag(named name: String) -> Bool {
+        allowedTags.contains { $0.lowercased() == name.lowercased() }
+    }
+
+    func toggleTag(_ tag: String) {
+        if mutedTags.contains(tag) { changeTag(tag, to: nil, allow: false) }
+        else if !hasAllowedTag(named: tag) { changeTag(nil, to: tag, allow: false) }
     }
 
     /// Cross-platform sync upsert: replaces any case-variant tag sharing the same lowercase key.
@@ -169,12 +215,14 @@ final class MuteStore {
         let settings = AppSettingsStore.shared
         let blockAI = hideAI ?? settings.deleteAIIllust
         let exempt = AIExemptAuthors.enabled(ids: settings.aiBlockExemptAuthorIds, disabled: settings.aiBlockExemptDisabledIds)
+        let allowedLower = Set(allowedTags.map { $0.lowercased() })
         return items.filter { item in
             if blockAI, item.muteAIType == 2, !(item.muteUserID.map(exempt.contains) ?? false) { return false }
             if applyR18, hideR18, (item.muteXRestrict ?? 0) > 0 { return false }
             if let uid = item.muteUserID, mutedUserIDs.contains(uid) { return false }
             if let tags = item.muteTags, !tags.isEmpty {
-                if !mutedTags.isDisjoint(with: tags) { return false }
+                let allowed = !allowedLower.isEmpty && tags.contains { allowedLower.contains($0.lowercased()) }
+                if !allowed && !mutedTags.isDisjoint(with: tags) { return false }
                 if applyR18, hideR18, !Self.r18Tags.isDisjoint(with: tags) { return false }
             }
             return true

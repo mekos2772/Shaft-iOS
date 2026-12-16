@@ -37,6 +37,8 @@ private struct ArtlistDetailScreen: View {
     @State private var horizontalRails: [CGRect] = []
     @State private var editing: Artlist?
     @State private var removing: Illust?
+    @State private var pickingBookmarks = false
+    @State private var assigningGroup = false
     @State private var deleting = false
     @State private var slideshow: SlideshowSeed?
     @State private var viewerIndex = 0
@@ -133,6 +135,12 @@ private struct ArtlistDetailScreen: View {
         .background(Theme.v3Bg.ignoresSafeArea())
         .navigationBarBackButtonHidden()
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $pickingBookmarks) {
+            if let list { ArtlistBookmarkPicker(list: list, uid: uid) }
+        }
+        .sheet(isPresented: $assigningGroup) {
+            if let list { ArtlistGroupAssignment(list: list, uid: uid) }
+        }
         .task(id: LoadKey(parameters: params, revision: changes.revision)) { await reload() }
         .task(id: filter) {
             if filter.isActive { await model.loadFiltered(params, filter: filter) }
@@ -246,7 +254,11 @@ private struct ArtlistDetailScreen: View {
         if !works.isEmpty {
             Button(action: startSlideshow) { Label(copy.text("artlist_detail_slideshow"), systemImage: "play.rectangle") }
         }
+        if uid > 0 && (list.uid == uid || list.saved) {
+            Button { assigningGroup = true } label: { Label(copy.text("artlist_group_assign_title"), systemImage: "folder") }
+        }
         if list.uid == uid {
+            Button { pickingBookmarks = true } label: { Label(copy.text("artlist_quick_add_bookmarks"), systemImage: "heart") }
             Button { editing = list } label: { Label(language.t(.artlistEdit), systemImage: "pencil") }
             Button { push(.search) } label: { Label(language.t(.artlistMoreAdd), systemImage: "plus") }
             Button(role: .destructive) { deleting = true } label: { Label(language.t(.artlistDelete), systemImage: "trash") }
@@ -581,8 +593,10 @@ private struct ArtlistDetailScreen: View {
                 }
                 .buttonStyle(ArtlistDockButtonStyle(primary: true))
             }
-            Button { quickAction(list) } label: {
-                if list.uid == uid { Text(language.t(.artlistEdit)) }
+            Button {
+                if list.uid == uid { pickingBookmarks = true } else { quickAction(list) }
+            } label: {
+                if list.uid == uid { Label(copy.text("artlist_quick_add_short"), systemImage: "plus") }
                 else {
                     Label(copy.text(list.saved ? "artlist_detail_dock_saved" : "artlist_detail_dock_save"),
                           systemImage: list.saved ? "heart.fill" : "heart")

@@ -71,6 +71,13 @@ struct HomeDrawer: View {
                     row(.drawerGlass, "drawer-glass", .nativeGlassPreview, badge: "DEBUG")
 #endif
                 }
+                if let user, user.id > 0, user.id != 31_660_292 {
+                    let copy = VaultCopy(tag: l10n.activeTag)
+                    section(copy("drawer_section_contact_developer")) {
+                        row(copy("drawer_developer_feedback"), "drawer-notifications",
+                            .chatThread(peerUid: 31_660_292, title: "meppoi"), badge: nil)
+                    }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 12)
@@ -151,13 +158,18 @@ struct HomeDrawer: View {
 
     @ViewBuilder
     private func section<Content: View>(_ key: LocalizedKey, first: Bool = false, @ViewBuilder content: () -> Content) -> some View {
+        section(l10n.t(key), first: first, content: content)
+    }
+
+    @ViewBuilder
+    private func section<Content: View>(_ title: String, first: Bool = false, @ViewBuilder content: () -> Content) -> some View {
         if !first {
             Theme.v3Border2.frame(height: 1)
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .accessibilityHidden(true)
         }
-        Text(l10n.t(key))
+        Text(title)
             .font(.montserratBold(13, relativeTo: .footnote))
             .foregroundStyle(Theme.v3TextAccent)
             .accessibilityAddTraits(.isHeader)

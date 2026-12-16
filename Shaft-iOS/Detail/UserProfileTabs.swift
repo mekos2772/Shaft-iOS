@@ -603,6 +603,7 @@ struct V3TagFilterBar: View {
     let onAdvancedSearch: () -> Void
 
     @State private var appeared = false
+    @State private var tagConflict: String?
     @Environment(OnboardingStore.self) private var l10n
 
     var body: some View {
@@ -634,6 +635,7 @@ struct V3TagFilterBar: View {
             .buttonStyle(.plain)
         }
         .opacity(appeared ? 1 : 0)
+        .confirmTagBlock($tagConflict)
         // Upstream trims off-screen and then fades the finished bar in (250ms)
         // so no one sees seven rows of chips snap back to two.
         .onAppear { withAnimation(.easeIn(duration: 0.25)) { appeared = true } }
@@ -691,7 +693,11 @@ struct V3TagFilterBar: View {
         }
         let muted = MuteStore.shared.isTagMuted(name)
         Button(role: muted ? nil : .destructive) {
-            MuteStore.shared.toggleTag(name)
+            if !muted && MuteStore.shared.hasAllowedTag(named: name) {
+                tagConflict = name
+            } else {
+                MuteStore.shared.toggleTag(name)
+            }
         } label: {
             Label(muted ? l10n.t(.userV3TagUnmute) : l10n.t(.userV3TagMute),
                   systemImage: "eye.slash")

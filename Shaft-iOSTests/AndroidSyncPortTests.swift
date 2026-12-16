@@ -618,14 +618,15 @@ final class RecentAndroidPortTests: XCTestCase {
     func testGatedRanksKeepFreeRoutesAndSparseResults() throws {
         let tag = try XCTUnwrap(RankAccessSpec(.tagRank))
         XCTAssertEqual(tag.tier, .max)
-        XCTAssertEqual(tag.limit, 15)
+        XCTAssertEqual(tag.limit, 30)
         XCTAssertEqual(RankAccessSpec(.wallpaperRank)?.tier, .pro)
         XCTAssertNil(RankAccessSpec(.artistRank(mode: "total")))
         let preview = RankPreview(spec: tag, gated: true)
         XCTAssertFalse(preview.hasLockedRows(count: 0, next: true))
         XCTAssertFalse(preview.hasLockedRows(count: 7, next: false))
         XCTAssertTrue(preview.hasLockedRows(count: 7, next: true))
-        XCTAssertTrue(preview.hasLockedRows(count: 16, next: false))
+        XCTAssertFalse(preview.hasLockedRows(count: 30, next: false))
+        XCTAssertTrue(preview.hasLockedRows(count: 31, next: false))
     }
 
     func testAndroidHistoryImportAndCloudDecimalIDs() throws {

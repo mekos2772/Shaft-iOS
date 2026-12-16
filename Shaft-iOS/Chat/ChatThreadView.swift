@@ -1086,7 +1086,7 @@ struct ChatThreadView: View {
                             containerWidth: listWidth,
                             retryPhotos: { message in Task { await vm.retryPhotos(message) } },
                             onLongPress: { message in
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                if AppSettingsStore.shared.hapticGesturesEnable { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
                                 actionTarget = message
                             }
                         )
@@ -1409,7 +1409,7 @@ struct ChatThreadView: View {
                 vm.showToast(vm.sendFailedText)
                 return
             }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if AppSettingsStore.shared.hapticOutcomesEnable { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
             // Clearing the draft trips the `onChange(of: draft)` stop signal, so
             // no explicit `notifyTypingStop()` is needed here.
             draft = ""

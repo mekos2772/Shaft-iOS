@@ -184,10 +184,11 @@ actor ShaftApiV2Client {
     // The Android response is intentionally kept loose (preview entries are
     // just image URLs), so decode it defensively and let the page show whatever
     // the current server version provides.
-    func corpusTags(limit: Int = 200, minWorks: Int = 30) async throws -> [CorpusTagSummary] {
+    func corpusTags(limit: Int = 200, minWorks: Int = 30, r18: Int = 0) async throws -> [CorpusTagSummary] {
         let data = try await getCorpusData(path: "/v1/corpus/tags", query: [
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "min_works", value: String(minWorks)),
+            URLQueryItem(name: "r18", value: String(r18)),
         ])
         return try Self.decodeCorpusTags(data).tags
     }
@@ -260,9 +261,7 @@ actor ShaftApiV2Client {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(CorpusTopicUpdatesQuery(tags: tags, r18: r18, limit: 60, excludeAi: excludeAI ? true : nil))
-        let (data, response) = try await session.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-        guard (200..<300).contains(status) else { throw ShaftApiError.http(status) }
+        let data = try await rankData(request, required: .max)
         return try JSONDecoder().decode(CorpusTopicUpdates.self, from: data)
     }
 
@@ -284,6 +283,7 @@ actor ShaftApiV2Client {
     func getData(url: URL) async throws -> Data {
         var req = URLRequest(url: url)
         req.timeoutInterval = 15
+        if let required = Self.requiredRankTier(url) { return try await rankData(req, required: required) }
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw ShaftApiError.http((resp as? HTTPURLResponse)?.statusCode ?? -1)
@@ -291,7 +291,63 @@ actor ShaftApiV2Client {
         return data
     }
 
-    private func getCorpusData(path: String, query: [URLQueryItem]) async throws -> Data {
+    static func requiresRankTicket(_ url: URL) -> Bool {
+        requiredRankTier(url) != nil
+    }
+
+    static func requiredRankTier(_ url: URL) -> RankMembership? {
+        guard url.user == nil, url.password == nil else { return nil }
+        if url.scheme == "https", url.host == "pixshaft.com", (url.port ?? 443) == 443 {
+            let paths = ["/v1/corpus/tags", "/v1/corpus/works", "/v1/corpus/topic-authors", "/v1/corpus/topic-updates",
+                         "/v1/discover/tag-rank", "/v1/discover/consistent-artists", "/v1/discover/conversion-works",
+                         "/v1/discover/single-works", "/v1/discover/gallery-works"]
+            return paths.contains(url.path) ? .max : nil
+        }
+        let base = ShaftEventsConfig.baseURL
+        guard url.scheme == base.scheme, url.host == base.host, url.port == base.port else { return nil }
+        let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        switch url.path {
+        case "/api/v1/discover/artists":
+            return params.contains(.init(name: "sort", value: "avg")) ? .max : nil
+        case "/api/v1/discover/most-bookmarked":
+            if params.contains(where: { $0.name == "year" && $0.value?.isEmpty == false }) { return .max }
+            if params.contains(where: { ["month", "tag", "length"].contains($0.name) && $0.value?.isEmpty == false }) { return .pro }
+            return nil
+        case "/api/v1/discover/series", "/api/v1/discover/wallpapers", "/api/v1/trending/users":
+            return .pro
+        default:
+            return nil
+        }
+    }
+
+    private func rankData(_ original: URLRequest, required: RankMembership) async throws -> Data {
+        let uid = BookmarkMirrorService.loggedInUid()
+        let entitled = await MainActor.run {
+            RankEntitlements.shared.owner == uid && RankEntitlements.shared.effectiveTier() >= required
+        }
+        var ticket = entitled ? await RankTicketStore.shared.value(uid: uid) : nil
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            guard uid == BookmarkMirrorService.loggedInUid() else { throw CancellationError() }
+            var request = original
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue(ticket, forHTTPHeaderField: "X-Shaft-Entitlement")
+            let (data, response) = try await session.data(for: request, delegate: RankRedirectPolicy())
+            guard uid == BookmarkMirrorService.loggedInUid() else { throw CancellationError() }
+            guard let http = response as? HTTPURLResponse else { throw ShaftApiError.decode }
+            if attempt == 0, let old = ticket,
+               http.statusCode == 403 || http.value(forHTTPHeaderField: "X-Shaft-Rank-Preview") == "1",
+               let renewed = await RankTicketStore.shared.value(uid: uid, rejecting: old), renewed != old {
+                ticket = renewed
+                continue
+            }
+            guard (200..<300).contains(http.statusCode) else { throw ShaftApiError.http(http.statusCode) }
+            return data
+        }
+        throw ShaftApiError.decode
+    }
+
+    func getCorpusData(path: String, query: [URLQueryItem]) async throws -> Data {
         var comps = URLComponents(url: corpusBase.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         comps.queryItems = query
         guard let url = comps.url else { throw ShaftApiError.badURL }

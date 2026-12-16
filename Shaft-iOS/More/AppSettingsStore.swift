@@ -89,6 +89,10 @@ final class AppSettingsStore {
     var useStaggeredLayout = true { didSet { save(useStaggeredLayout, "st_useStaggeredLayout") } }
     var illustListLayout = 0 { didSet { save(illustListLayout, "st_illustListLayout") } }
     var showIllustCardBookmarkButton = true { didSet { save(showIllustCardBookmarkButton, "st_showIllustCardBookmarkButton") } }
+    var hapticControlsEnable = true { didSet { save(hapticControlsEnable, "st_hapticControlsEnable") } }
+    var hapticGesturesEnable = true { didSet { save(hapticGesturesEnable, "st_hapticGesturesEnable") } }
+    var hapticContentSettledEnable = true { didSet { save(hapticContentSettledEnable, "st_hapticContentSettledEnable") } }
+    var hapticOutcomesEnable = true { didSet { save(hapticOutcomesEnable, "st_hapticOutcomesEnable") } }
     var scrollEdgeHapticEnable = true { didSet { save(scrollEdgeHapticEnable, "st_scrollEdgeHapticEnable") } }
     var tabletDetailSwapSides = false { didSet { save(tabletDetailSwapSides, "st_tabletDetailSwapSides") } }
     var imageReadTimeoutSeconds = 0 { didSet { save(imageReadTimeoutSeconds, "st_imageReadTimeoutSeconds") } }
@@ -216,6 +220,10 @@ final class AppSettingsStore {
         useStaggeredLayout = bool("st_useStaggeredLayout", true)
         illustListLayout = int("st_illustListLayout", 0)
         showIllustCardBookmarkButton = bool("st_showIllustCardBookmarkButton", true)
+        hapticControlsEnable = bool("st_hapticControlsEnable", true)
+        hapticGesturesEnable = bool("st_hapticGesturesEnable", true)
+        hapticContentSettledEnable = bool("st_hapticContentSettledEnable", true)
+        hapticOutcomesEnable = bool("st_hapticOutcomesEnable", true)
         scrollEdgeHapticEnable = bool("st_scrollEdgeHapticEnable", true)
         tabletDetailSwapSides = bool("st_tabletDetailSwapSides", false)
         imageReadTimeoutSeconds = int("st_imageReadTimeoutSeconds", 0)

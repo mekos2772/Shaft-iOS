@@ -31,6 +31,9 @@ enum ShaftBackupBridge {
         var mutes = try mute.mutedTags.sorted().map { tag in
             try row(Int64(ShaftBackupCodec.javaHash(tag)), type: 0, payload: ["name": .string(tag)])
         }
+        mutes += try mute.allowedTags.sorted().map { tag in
+            try row(Int64(ShaftBackupCodec.javaHash(tag)), type: 5, payload: ["name": .string(tag)])
+        }
         for (ids, type) in [(mute.mutedIllustIDs, 1), (mute.mutedNovelIDs, 2), (mute.mutedUserIDs, 3)] {
             mutes += try ids.sorted().map { try row($0, type: type, payload: ["id": .integer($0)]) }
         }
@@ -87,6 +90,7 @@ enum ShaftBackupBridge {
         var nativeSettings: [String: BackupValue]
         var mutedUsers = Set<Int64>()
         var mutedTags = Set<String>()
+        var allowedTags = Set<String>()
         var mutedIllusts = Set<Int64>()
         var mutedNovels = Set<Int64>()
         var searches: [SearchHistoryEntry] = []
@@ -130,6 +134,11 @@ enum ShaftBackupBridge {
             switch row.type {
             case 0:
                 if let name = json(row.tagJson)?["name"]?.text, !name.isEmpty { result.mutedTags.insert(name) }
+            case 5:
+                if let data = json(row.tagJson), let name = data["name"]?.text, !name.isEmpty,
+                   data["filter_mode"] != .integer(1), data["effective"]?.boolean != false {
+                    result.allowedTags.insert(name)
+                }
             case 1: if row.id > 0 { result.mutedIllusts.insert(row.id) }
             case 2: if row.id > 0 { result.mutedNovels.insert(row.id) }
             case 3: if row.id > 0 { result.mutedUsers.insert(row.id) }
@@ -190,7 +199,7 @@ enum ShaftBackupBridge {
         if let flip = prepared.nativeSettings["cmr_landscape_tap_flip"]?.boolean { ComicReaderSettings.shared.landscapeTapFlip = flip }
         if let columns = prepared.nativeSettings["ui_waterfall_columns_v1"]?.number { mute.setWaterfallColumns(Int(clamping: columns)) }
         if let hide = prepared.nativeSettings["content_hide_r18_v1"]?.boolean { mute.setHideR18(hide) }
-        mute.mergeBackup(users: prepared.mutedUsers, tags: prepared.mutedTags, illusts: prepared.mutedIllusts, novels: prepared.mutedNovels)
+        mute.mergeBackup(users: prepared.mutedUsers, tags: prepared.mutedTags, allowed: prepared.allowedTags, illusts: prepared.mutedIllusts, novels: prepared.mutedNovels)
         SearchHistoryStore.shared.mergeBackup(prepared.searches)
         PinnedTagsStore.shared.mergeBackup(prepared.pins)
         if !prepared.authors.isEmpty { PinnedAuthorsStore.shared.merge(prepared.authors) }

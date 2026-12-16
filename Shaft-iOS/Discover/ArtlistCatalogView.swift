@@ -18,6 +18,22 @@ struct ArtlistCatalogView: View {
     var selection: ArtlistSelection?
     @State private var scope: ArtlistScope
     @State private var feed = ArtlistCatalogModel()
+    @State private var filter = ArtlistBrowseFilter()
+    @State private var searchFilter = ArtlistBrowseFilter(sort: "relevance")
+    @State private var searching = false
+    @State private var input = ""
+    @State private var history: [String] = []
+    @State private var groups: [ArtlistGroup] = []
+    @State private var manageGroups = false
+    @State private var assign: Artlist?
+    @State private var bookmarks: Artlist?
+    @Namespace private var searchAnimation
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var copy: ArtlistCopy { .init(tag: l10n.activeTag) }
+    private var historyKey: String { "artlist.search.\(changes.viewerUID)" }
+    private var personal: Bool { !searching && (scope == .mine || scope == .saved) }
+    private var activeFilter: Binding<ArtlistBrowseFilter> { searching ? $searchFilter : $filter }
     @State private var changes = ArtlistChanges.shared
     @State private var mute = MuteStore.shared
     @State private var showCreate = false
@@ -44,16 +60,19 @@ struct ArtlistCatalogView: View {
     }
 
     private var params: ArtlistCatalogModel.Parameters {
-        .init(scope: scope, restriction: mute.hideR18 ? 0 : 2,
+        var query = activeFilter.wrappedValue
+        if mute.hideR18 && !personal && !isPicker { query.rating = "sfw" }
+        return .init(scope: searching ? .all : scope, filter: query, restriction: mute.hideR18 ? 0 : 2,
               contains: workID ?? (selection?.workIDs.count == 1 ? selection?.workIDs.first : nil),
               author: author,
               uid: changes.viewerUID, revision: changes.revision)
     }
     private var isPicker: Bool { selection != nil }
     private var showFilters: Bool { !isPicker && author == nil && workID == nil }
-    private var showDock: Bool { showFilters && !dockHidden && changes.viewerUID > 0 }
+    private var showDock: Bool { showFilters && !searching && !dockHidden && changes.viewerUID > 0 }
     private var displayedItems: [Artlist] {
-        if scope == .saved { return feed.items.filter { changes.applyingSave(to: $0).saved } }
+        if !searching && scope == .saved { return feed.items.filter { changes.applyingSave(to: $0).saved } }
+        if mute.hideR18 && !personal && !isPicker { return feed.items.filter { $0.isNsfw != true } }
         return feed.items
     }
     private var title: String { l10n.t(isPicker ? .artlistAdd : isMine ? .artlistMineTitle : .artlistTitle) }
@@ -62,23 +81,36 @@ struct ArtlistCatalogView: View {
         GeometryReader { geometry in
             ScrollView {
                 LazyVStack(spacing: 12) {
-                    if feed.loading && displayedItems.isEmpty {
+                    if searching && searchFilter.text.isEmpty {
+                        searchLanding
+                    } else if feed.loading && displayedItems.isEmpty {
                         ForEach(0..<3) { _ in ArtlistLoadingCard(picker: isPicker) }
                     } else if displayedItems.isEmpty {
                         emptyState.frame(minHeight: max(240, geometry.size.height - (showFilters ? 120 : 80)))
                     }
-                    ForEach(displayedItems) { list in
+                    ForEach(searching && searchFilter.text.isEmpty ? [] : displayedItems) { list in
                         if isPicker {
                             Button { choose(list) } label: { ArtlistCard(list: list, picker: true) }
                                 .buttonStyle(PlazaPressStyle())
                                 .disabled(batchTask != nil || list.containsWork == true)
                         } else {
-                            ArtlistBrowseCard(list: changes.applyingSave(to: list), showCurator: author == nil,
+                            let resolved = changes.applyingSave(to: list)
+                            ArtlistBrowseCard(list: resolved, showCurator: author == nil,
                                               viewer: changes.viewerUID, busy: changes.saving.contains(list.id),
                                               quickAction: changes.viewerUID > 0 ? { quickAction(list) } : nil)
+                                .contextMenu {
+                                    if changes.viewerUID > 0 && (resolved.uid == changes.viewerUID || resolved.saved) {
+                                        Button(copy.text("artlist_group_assign_title")) { assign = resolved }
+                                    }
+                                    if changes.viewerUID > 0 && resolved.uid == changes.viewerUID {
+                                        Button(copy.text("artlist_quick_add_bookmarks")) { bookmarks = resolved }
+                                    }
+                                }
                         }
                     }
-                    if !displayedItems.isEmpty, let error = feed.error {
+                    if searching && searchFilter.text.isEmpty {
+                        EmptyView()
+                    } else if !displayedItems.isEmpty, let error = feed.error {
                         InlineError(message: l10n.t(error)) { Task { await feed.loadMore(params) } }
                     } else if let next = feed.next, feed.error == nil {
                         ProgressView()
@@ -88,21 +120,22 @@ struct ArtlistCatalogView: View {
                 }
                 .frame(maxWidth: 720)
                 .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.top, showFilters ? 10 : 6)
                 .padding(.bottom, showFilters ? 84 : 12)
                 .frame(maxWidth: .infinity)
             }
-            .id(scope)
+            .id(params.scope.rawValue + params.filter.text)
+            .scrollDismissesKeyboard(.interactively)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { old, new in
                 if new <= 3 { dockHidden = false }
                 else if abs(new - old) > 1 { dockHidden = new > old }
             }
-            .refreshable { await feed.reset(params) }
+            .refreshable { if !searching || !searchFilter.text.isEmpty { await feed.reset(params) } }
         }
         .background(Theme.v3Bg)
         .navigationBarBackButtonHidden()
         .toolbar(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .top, spacing: 0) { topBar }
+        .nativeScrollBar(.top) { topBar }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isPicker {
                 VStack(spacing: 0) {
@@ -126,7 +159,23 @@ struct ArtlistCatalogView: View {
                 .padding(.trailing, 16).padding(.bottom, 16)
             }
         }
-        .task(id: params) { await feed.reset(params) }
+        .task(id: params) {
+            if !searching || !searchFilter.text.isEmpty { await feed.reset(params) }
+        }
+        .task(id: [changes.viewerUID, Int64(changes.revision)]) {
+            history = UserDefaults.standard.stringArray(forKey: historyKey) ?? []
+            if changes.viewerUID > 0 {
+                let result = try? await ArtlistAPI().groups(uid: changes.viewerUID)
+                if !Task.isCancelled, let result { groups = result }
+            }
+        }
+        .onChange(of: groups) { _, values in
+            if let id = filter.group, id > 0, !values.contains(where: { $0.id == id }) { filter.group = nil }
+        }
+        .onChange(of: mute.hideR18) { _, _ in filter.rating = "all"; searchFilter.rating = "all" }
+        .sheet(isPresented: $manageGroups) { ArtlistGroupManager(uid: changes.viewerUID, groups: $groups) }
+        .sheet(item: $assign) { ArtlistGroupAssignment(list: $0, uid: changes.viewerUID) }
+        .sheet(item: $bookmarks) { ArtlistBookmarkPicker(list: $0, uid: changes.viewerUID) }
         .sheet(isPresented: $showCreate) {
             ArtlistEditor(list: nil) { created in
                 if !isPicker { pushRoute(.artlistDetail(created.id)) }
@@ -145,51 +194,82 @@ struct ArtlistCatalogView: View {
             Text(l10n.t(.artlistBulkConfirm, list.name))
         }
         .onDisappear { batchTask?.cancel() }
-        .onChange(of: changes.viewerUID, initial: true) { _, uid in
+        .onChange(of: changes.viewerUID, initial: true) { previous, uid in
             if let selection, selection.ownerUID != uid {
                 batchTask?.cancel()
                 dismiss()
             }
+            guard previous != uid else { return }
+            manageGroups = false
+            assign = nil
+            bookmarks = nil
+            editing = nil
+            showCreate = false
+            history = UserDefaults.standard.stringArray(forKey: historyKey) ?? []
+            groups = []
+            filter = .init()
+            searchFilter = .init(sort: "relevance")
+            searching = false
+            input = ""
         }
     }
 
     private var topBar: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Button { dismiss() } label: {
-                    catalogToolbarIcon {
-                        Image("plaza-back").renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22)
+            if searching {
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                        TextField(copy.text("artlist_search_hint"), text: $input)
+                            .focused($focused).submitLabel(.search).onSubmit { submit(input) }
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        if !input.isEmpty {
+                            Button { input = ""; searchFilter.text = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        }
+                    }.font(.subheadline).padding(.horizontal, 14).frame(minHeight: 42)
+                        .background(ArtlistPalette.card, in: Capsule()).matchedGeometryEffect(id: "search", in: searchAnimation)
+                    Button(copy.text("artlist_search_cancel")) { setSearch(false) }
+                }.padding(.horizontal, 16).padding(.vertical, 6)
+            } else {
+                HStack(spacing: 4) {
+                    Button { dismiss() } label: { catalogToolbarIcon { Image(systemName: "chevron.left") } }
+                        .accessibilityLabel(copy.text("artlist_detail_back")).accessibilityIdentifier("artlist-catalog-back")
+                    if !showFilters {
+                        PlazaText(value: title, size: 20, weight: 700).lineLimit(1).accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 4)
                     }
-                }
-                .accessibilityLabel(ArtlistCopy(tag: l10n.activeTag).text("artlist_detail_back"))
-                .accessibilityIdentifier("artlist-catalog-back")
-                PlazaText(value: title, size: 20, weight: 700).lineLimit(1).accessibilityAddTraits(.isHeader)
-                    .padding(.leading, 4)
-                Spacer(minLength: 8)
-                if showFilters, changes.viewerUID > 0 {
-                    NavigationLink(value: AppRoute.communityInbox) {
-                        catalogToolbarIcon { Image(systemName: "bell.fill").font(.system(size: 17, weight: .medium)) }
+                    if showFilters {
+                        Button { setSearch(true) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass")
+                                PlazaText(value: copy.text("artlist_search_action"), size: 13, weight: 500, color: Theme.v3Text2)
+                            }.font(.subheadline).foregroundStyle(Theme.v3Text2)
+                                .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                                .background(ArtlistPalette.primary.opacity(0.08), in: Capsule())
+                                .overlay { Capsule().strokeBorder(ArtlistPalette.hairline) }
+                                .matchedGeometryEffect(id: "search", in: searchAnimation)
+                        }.accessibilityLabel(copy.text("artlist_search_action"))
+                        if changes.viewerUID > 0 {
+                            NavigationLink(value: AppRoute.communityInbox) {
+                                catalogToolbarIcon { Image(systemName: "bell.fill") }
+                            }.accessibilityLabel(PlazaCopy(tag: l10n.activeTag).text("community_notifications"))
+                        }
                     }
-                    .accessibilityLabel(PlazaCopy(tag: l10n.activeTag).text("community_notifications"))
+                }.foregroundStyle(Theme.v3Text1).padding(.horizontal, 8).frame(height: 52).buttonStyle(PlazaPressStyle())
+                if showFilters {
+                    VaultTabs(titles: ArtlistScope.allCases.map { $0 == .recommended ? copy.text("artlist_recommended") : l10n.t($0.title) },
+                              index: Binding(get: { ArtlistScope.allCases.firstIndex(of: scope) ?? 0 }, set: { i in
+                                  scope = ArtlistScope.allCases[i]
+                                  filter = .init()
+                                  dockHidden = false
+                              }), compact: true).overlay(alignment: .bottom) { Divider() }
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .foregroundStyle(Theme.v3Text1)
-            .padding(.horizontal, 8)
-            .frame(height: 52)
-            .buttonStyle(PlazaPressStyle())
-            if showFilters {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(ArtlistScope.allCases, id: \.self) { option in
-                            ArtlistFilterPill(title: option == .recommended ? ArtlistCopy(tag: l10n.activeTag).text("artlist_recommended") : l10n.t(option.title),
-                                              selected: option == scope) {
-                                scope = option
-                                dockHidden = false
-                            }.accessibilityIdentifier("artlist-scope-\(option.rawValue)")
-                        }
-                    }.padding(.horizontal, 16).padding(.vertical, 6)
-                }.scrollIndicators(.hidden).frame(maxWidth: 752)
-            } else if isPicker {
+            if showFilters || isPicker {
+                if !searching || !searchFilter.text.isEmpty { subfilters }
+            }
+            if isPicker {
                 PlazaText(value: l10n.t(.artlistPublicHint), size: 13, color: Theme.v3Text2, lineHeight: 19.2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
@@ -207,14 +287,114 @@ struct ArtlistCatalogView: View {
 
     private func catalogToolbarIcon<Content: View>(@ViewBuilder icon: () -> Content) -> some View {
         icon().frame(width: 38, height: 38)
-            .background(ArtlistPalette.primary.opacity(0.06), in: Circle())
-            .overlay { Circle().strokeBorder(ArtlistPalette.primary.opacity(0.13), lineWidth: 0.5) }
+            .nativeToolbarGlassCircle()
             .frame(width: 48, height: 48).contentShape(Rectangle())
+    }
+
+    private func setSearch(_ enabled: Bool) {
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.16)) {
+            searching = enabled
+            input = ""
+            searchFilter = .init(sort: "relevance")
+        }
+        focused = enabled
+    }
+
+    private func submit(_ raw: String) {
+        let text = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix(80))
+        input = text
+        searchFilter.text = text
+        focused = false
+        guard !text.isEmpty else { return }
+        history = [text] + history.filter { $0 != text }.prefix(19)
+        UserDefaults.standard.set(history, forKey: historyKey)
+    }
+
+    private var searchLanding: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if history.isEmpty {
+                Text(copy.text("artlist_search_empty_prompt")).foregroundStyle(.secondary).padding(.vertical, 24)
+            } else {
+                HStack {
+                    Text(copy.text("artlist_search_recent")).font(.headline)
+                    Spacer()
+                    Button(copy.text("artlist_search_clear_history")) {
+                        history = []
+                        UserDefaults.standard.removeObject(forKey: historyKey)
+                    }.font(.footnote)
+                }
+                FlowLayout(spacing: 8) {
+                    ForEach(history, id: \.self) { term in
+                        Button(term) { submit(term) }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    }
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
+    }
+
+    private var subfilters: some View {
+        VStack(spacing: 0) {
+            if !mute.hideR18 || searching || scope == .all || (personal && changes.viewerUID > 0) {
+                VaultControlRow(vertical: 7) {
+                    if searching, let total = feed.total {
+                        Text(copy.format("artlist_search_result_count", String(total))).font(.caption).fixedSize()
+                    }
+                    if !mute.hideR18 {
+                        Picker("", selection: activeFilter.rating) {
+                            ForEach(["all","sfw","nsfw"], id: \.self) { Text(copy.text("artlist_rating_" + $0)) }
+                        }.pickerStyle(.segmented).fixedSize()
+                    }
+                    Spacer(minLength: 0)
+                    if searching || scope == .all {
+                        Menu {
+                            Picker("", selection: activeFilter.sort) {
+                                ForEach(searching ? ["relevance","recent","popular","updated"] : ["recent","popular","updated"], id: \.self) {
+                                    Text(copy.text("artlist_sort_" + $0))
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                Text(copy.text("artlist_sort_" + activeFilter.wrappedValue.sort))
+                                Image(systemName: "chevron.down").font(.caption2)
+                            }
+                        }.modifier(ArtlistFilterCapsule())
+                    } else if personal && changes.viewerUID > 0 {
+                        Button { manageGroups = true } label: {
+                            Label(copy.text("artlist_group_manage"), systemImage: "folder.fill")
+                        }.modifier(ArtlistFilterCapsule())
+                    }
+                }
+            }
+            if personal && !groups.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ArtlistFilterPill(title: copy.text("artlist_group_all"), selected: filter.group == nil) { filter.group = nil }
+                        ArtlistFilterPill(title: copy.text("artlist_group_ungrouped"), selected: filter.group == 0) { filter.group = 0 }
+                        ForEach(groups) { group in
+                            ArtlistFilterPill(title: (group.isNsfw ? "● " : "") + group.name, selected: filter.group == group.id) {
+                                filter.group = group.id
+                                filter.rating = "all"
+                            }
+                        }
+                    }.padding(.horizontal, 16).frame(minHeight: 44)
+                }.scrollIndicators(.hidden)
+            }
+        }
+    }
+
+    private struct ArtlistFilterCapsule: ViewModifier {
+        func body(content: Content) -> some View {
+            content.font(.caption.bold()).foregroundStyle(Theme.v3Text1).fixedSize()
+                .padding(.horizontal, 12).frame(minHeight: 32)
+                .background(ArtlistPalette.primary.opacity(0.08), in: Capsule())
+                .overlay { Capsule().strokeBorder(ArtlistPalette.hairline) }
+        }
     }
 
     private var emptyState: some View {
         let message = feed.error.map { l10n.t($0) }
-            ?? l10n.t(scope == .saved ? .artlistSavedEmpty : scope == .mine ? .artlistEmpty : .artlistFilteredEmpty)
+            ?? (searching ? copy.format("artlist_search_empty", searchFilter.text) : l10n.t(scope == .saved ? .artlistSavedEmpty : scope == .mine ? .artlistEmpty : .artlistFilteredEmpty))
         return PlazaStateView(text: message, error: feed.error != nil,
                               actionTitle: feed.error != nil ? l10n.t(.actionRetry) : scope == .saved ? l10n.t(.artlistExplore) : nil) {
             if feed.error != nil { Task { await feed.loadMore(params) } }
@@ -312,6 +492,7 @@ struct ArtlistCatalogView: View {
 private final class ArtlistCatalogModel {
     struct Parameters: Hashable {
         let scope: ArtlistScope
+        let filter: ArtlistBrowseFilter
         let restriction: Int
         let contains: Int64?
         let author: Int64?
@@ -321,6 +502,8 @@ private final class ArtlistCatalogModel {
 
     var items: [Artlist] = []
     var next: Int64?
+    var total: Int?
+    private var usesOffset = false
     var error: LocalizedKey?
     var loading = true
     private var request = UUID()
@@ -330,12 +513,14 @@ private final class ArtlistCatalogModel {
     func reset(_ parameters: Parameters) async {
         let sameFeed = current.map {
             $0.scope == parameters.scope && $0.uid == parameters.uid && $0.restriction == parameters.restriction
-                && $0.contains == parameters.contains && $0.author == parameters.author
+                && $0.filter == parameters.filter && $0.contains == parameters.contains && $0.author == parameters.author
         } ?? false
         current = parameters
         hasLoaded = false
         if !sameFeed { items = [] }
         next = nil
+        total = nil
+        usesOffset = false
         await load(parameters, before: nil, replacing: true)
     }
 
@@ -356,12 +541,16 @@ private final class ArtlistCatalogModel {
         defer { if id == request { loading = false } }
         do {
             let page = try await ArtlistAPI().lists(uid: parameters.uid, scope: parameters.scope, before: before,
-                                                   work: parameters.contains, restriction: parameters.restriction, author: parameters.author)
+                                                   work: parameters.contains, restriction: parameters.restriction, author: parameters.author,
+                                                   filter: parameters.filter, offset: usesOffset)
             guard id == request, !Task.isCancelled else { return }
             var seen = Set(replacing ? [] : items.map(\.id))
             let new = page.items.filter { seen.insert($0.id).inserted }
             if replacing { items = new } else { items += new }
-            next = page.nextBefore == before ? nil : page.nextBefore
+            total = page.totalCount ?? total
+            usesOffset = page.nextOffset != nil
+            let cursor = page.nextOffset ?? page.nextBefore
+            next = cursor == before || (page.nextOffset ?? 0) > 5000 ? nil : cursor
             hasLoaded = true
         } catch {
             if id == request, !Task.isCancelled { self.error = (error as? ArtlistFailure)?.message ?? .artlistNetworkError }
@@ -460,7 +649,7 @@ struct ArtlistBrowseCard: View {
                     identity.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.leading, gallery ? 13 : 14)
-                .padding(.vertical, gallery ? 12 : 13)
+                .padding(.vertical, gallery ? 12 : 18)
                 .frame(minHeight: gallery ? stageHeight : 118)
                 .contentShape(Rectangle())
             }
@@ -477,12 +666,17 @@ struct ArtlistBrowseCard: View {
     }
 
     private var identity: some View {
-        VStack(alignment: .leading, spacing: gallery ? 6 : 7) {
+        VStack(alignment: .leading, spacing: gallery ? 6 : 9) {
             PlazaText(value: list.name, size: gallery ? 15.5 : 16.5, weight: 700, color: .white,
                       lineHeight: gallery ? 19.2 : 20.5)
                 .lineLimit(2).shadow(color: .black.opacity(0.32), radius: 3, y: 1)
-            FlowLayout(spacing: 6) {
+            FlowLayout(spacing: 7) {
                 ArtlistGlassBadge(title: badge)
+                if list.isNsfw == true {
+                    ArtlistGlassBadge(title: copy.text("artlist_badge_nsfw"))
+                        .background(Color(hex: 0x9B153C).opacity(0.8), in: Capsule())
+                }
+                if let group = list.groupName { ArtlistGlassBadge(title: group) }
                 if let date = list.updatedAt ?? list.createdAt, date > 0 {
                     let formatter = RelativeDateTimeFormatter()
                     let time = Date(timeIntervalSince1970: date / 1000)

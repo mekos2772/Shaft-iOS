@@ -52,7 +52,7 @@ struct ImageViewerView: View {
                                 withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
                             }
                         } else {
-                            ZoomImagePage(large: page.large, original: page.original ?? page.large) {
+                            ZoomImagePage(large: page.large, original: page.original ?? page.large, isCurrent: i == index) {
                                 withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
                             }
                         }

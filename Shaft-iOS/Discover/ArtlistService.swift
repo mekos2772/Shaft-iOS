@@ -22,6 +22,10 @@ struct Artlist: Decodable, Identifiable, Sendable {
     var insights: Insights? = nil
     var distinctArtistCount: Int? = nil
     var highlightReason: String? = nil
+    var isNsfw: Bool?
+    var explicitNsfw: Bool?
+    var groupId: Int64?
+    var groupName: String?
 
     struct CoverImage: Decodable, Sendable {
         let url: String
@@ -113,10 +117,13 @@ enum ArtlistScope: String, CaseIterable, Codable, Sendable {
 struct ArtlistPage: Decodable, Sendable {
     let items: [Artlist]
     let nextBefore: Int64?
+    var nextOffset: Int64?
+    var totalCount: Int?
 }
 
 struct ArtlistFailure: Error {
     let message: LocalizedKey
+    var status: Int?
 }
 
 struct ArtlistAPI: Sendable {
@@ -125,9 +132,11 @@ struct ArtlistAPI: Sendable {
     private static let addGate = ArtlistAddGate()
     private static let pixiv = PixivAPI.make(tokenProvider: AuthTokenProvider.shared)
 
-    func lists(uid: Int64, scope: ArtlistScope, before: Int64?, work: Int64?, restriction: Int, author: Int64? = nil) async throws -> ArtlistPage {
+    func lists(uid: Int64, scope: ArtlistScope, before: Int64?, work: Int64?, restriction: Int, author: Int64? = nil,
+               filter: ArtlistBrowseFilter = .init(), offset: Bool = false) async throws -> ArtlistPage {
         var items = [URLQueryItem(name: "scope", value: scope.rawValue)]
-        if let before { items.append(.init(name: "before", value: String(before))) }
+        items += filter.query
+        if let before { items.append(.init(name: offset ? "offset" : "before", value: String(before))) }
         if let author { items.append(.init(name: "author", value: String(author))) }
         if let work { items.append(.init(name: "contains", value: String(work))) }
         return try await request("v1/artlists", uid: uid, restriction: restriction, items: items)
@@ -173,28 +182,36 @@ struct ArtlistAPI: Sendable {
         return (url.queryItems ?? []).filter { $0.name == "after" || $0.name == "limit" }
     }
 
-    func create(uid: Int64, name: String, description: String, owner: String, requestID: UUID, coverMediaID: String? = nil) async throws -> Artlist {
+    func create(uid: Int64, name: String, description: String, owner: String, requestID: UUID, coverMediaID: String? = nil,
+                isNsfw: Bool? = nil, groupId: Int64? = nil) async throws -> Artlist {
         struct Body: Encodable {
             let name: String
             let description: String
             let ownerName: String
             let requestId: String
             let coverMediaId: String?
+            let isNsfw: Bool?
+            let groupId: Int64?
         }
-        let body = Body(name: name, description: description, ownerName: owner, requestId: requestID.uuidString.lowercased(), coverMediaId: coverMediaID)
+        let body = Body(name: name, description: description, ownerName: owner, requestId: requestID.uuidString.lowercased(), coverMediaId: coverMediaID, isNsfw: isNsfw, groupId: groupId)
         return try await request("v1/artlists", uid: uid, method: "POST", body: JSONEncoder().encode(body))
     }
 
-    func edit(uid: Int64, id: Int64, restriction: Int, name: String? = nil, description: String? = nil, coverID: Int64? = nil, coverMediaID: String? = nil, clearCover: Bool? = nil) async throws -> Artlist {
+    func edit(uid: Int64, id: Int64, restriction: Int, name: String? = nil, description: String? = nil, coverID: Int64? = nil, coverMediaID: String? = nil, clearCover: Bool? = nil,
+              isNsfw: Bool? = nil, groupId: Int64? = nil, clearGroup: Bool? = nil) async throws -> Artlist {
         struct Body: Encodable {
             let name: String?
             let description: String?
             let coverId: Int64?
             let coverMediaId: String?
             let clearCoverImage: Bool?
+            let isNsfw: Bool?
+            let groupId: Int64?
+            let clearGroup: Bool?
         }
         return try await request("v1/artlists/\(id)", uid: uid, restriction: restriction, method: "PATCH",
-                                 body: JSONEncoder().encode(Body(name: name, description: description, coverId: coverID, coverMediaId: coverMediaID, clearCoverImage: clearCover)))
+                                 body: JSONEncoder().encode(Body(name: name, description: description, coverId: coverID, coverMediaId: coverMediaID, clearCoverImage: clearCover,
+                                                                isNsfw: isNsfw, groupId: groupId, clearGroup: clearGroup)))
     }
 
     func delete(uid: Int64, id: Int64) async throws {
@@ -296,7 +313,7 @@ struct ArtlistAPI: Sendable {
         case (429, _): .artlistBusyError
         default: .artlistNetworkError
         }
-        return ArtlistFailure(message: message)
+        return ArtlistFailure(message: message, status: status)
     }
 }
 

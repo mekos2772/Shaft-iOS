@@ -39,7 +39,7 @@ final class MutesSyncAdapter: SyncCollectionAdapter {
     }
 
     nonisolated func supportsEntityKey(_ entityKey: String) -> Bool {
-        entityKey.hasPrefix("tag:") ||
+        entityKey.hasPrefix("tag:") || entityKey.hasPrefix("allow:") ||
             entityKey.hasPrefix("user:") ||
             entityKey.hasPrefix("illust:") ||
             entityKey.hasPrefix("novel:") ||
@@ -52,12 +52,12 @@ final class MutesSyncAdapter: SyncCollectionAdapter {
             return SyncJSONValue.canonicalizeJSON(payloadJSON)
         }
         switch kind {
-        case "tag":
+        case "tag", "tag_allow":
             let name = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let regex = obj["regex"]?.boolValue ?? false
             let effective = obj["effective"]?.boolValue ?? true
             return encodeCanonicalPayload([
-                "kind": .string("tag"),
+                "kind": .string(kind),
                 "name": .string(name),
                 "regex": .bool(regex),
                 "effective": .bool(effective),
@@ -93,6 +93,20 @@ final class MutesSyncAdapter: SyncCollectionAdapter {
         var out: [String: SyncRecord] = [:]
         var paused = loadPausedTags()
         var pausedDirty = false
+
+        for (tags, isEffective) in [(muteStore.pausedAllowedTags, false), (muteStore.allowedTags, true)] {
+            for rawTag in tags {
+                let trimmed = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let key = "allow:" + trimmed.lowercased()
+                let payload: [String: SyncJSONValue] = [
+                    "kind": .string("tag_allow"), "name": .string(trimmed),
+                    "regex": .bool(false), "effective": .bool(isEffective),
+                ]
+                out[key] = SyncRecord(collection: collection, entityKey: key, deleted: false,
+                                      payloadJSON: encodeCanonicalPayload(payload))
+            }
+        }
 
         for rawTag in muteStore.mutedTags {
             let trimmed = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -208,7 +222,9 @@ final class MutesSyncAdapter: SyncCollectionAdapter {
         for record in records {
             let key = record.entityKey
             if record.deleted {
-                if key.hasPrefix("tag:") {
+                if key.hasPrefix("allow:") {
+                    muteStore.applyAllowedTag(String(key.dropFirst(6)), effective: nil)
+                } else if key.hasPrefix("tag:") {
                     let norm = String(key.dropFirst(4))
                     muteStore.removeSyncTag(normalizedLowercase: norm)
                     if paused.removeValue(forKey: norm) != nil { pausedDirty = true }
@@ -230,6 +246,11 @@ final class MutesSyncAdapter: SyncCollectionAdapter {
             guard let obj = SyncJSONValue.parse(record.payloadJSON)?.objectValue,
                   let kind = obj["kind"]?.stringValue else { continue }
             switch kind {
+            case "tag_allow":
+                guard obj["regex"]?.boolValue != true,
+                      let name = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty, key == "allow:" + name.lowercased() else { continue }
+                muteStore.applyAllowedTag(name, effective: obj["effective"]?.boolValue ?? true)
             case "tag":
                 // iOS MuteStore doesn't support regex tags yet; ignore them without erasing Android's data.
                 if obj["regex"]?.boolValue == true { continue }

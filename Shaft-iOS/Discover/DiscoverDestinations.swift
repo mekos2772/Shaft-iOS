@@ -629,7 +629,7 @@ struct RankedCorpusTagCard: View {
     }
 }
 
-private struct CorpusTagCard: View {
+struct CorpusTagCard: View {
     let tag: CorpusTagSummary
     @Environment(OnboardingStore.self) private var l10n
 
@@ -671,99 +671,6 @@ private struct CorpusTagCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
-    }
-}
-
-@MainActor
-@Observable
-private final class CorpusTagWorksVM {
-    let tag: String
-    var illusts: [Illust] = []
-    var cursor: String?
-    var isLoading = false
-    var isLoadingMore = false
-    var errorMessage: String?
-    @ObservationIgnored private let api = ShaftApiV2Client.shared
-    @ObservationIgnored private var generation = 0
-
-    init(tag: String) { self.tag = tag }
-    func loadIfNeeded() async { if illusts.isEmpty, !isLoading { await load() } }
-    func load() async {
-        generation += 1
-        let loadGeneration = generation
-        isLoading = true; errorMessage = nil
-        defer { if generation == loadGeneration { isLoading = false } }
-        do {
-            let page = try await api.corpusWorks(tag: tag, r18: MuteStore.shared.hideR18 ? 0 : 2)
-            guard generation == loadGeneration, !Task.isCancelled else { return }
-            illusts = page.illusts; cursor = page.nextCursor
-        } catch is CancellationError {
-            return
-        } catch {
-            guard generation == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
-        }
-    }
-    func loadMore() async {
-        guard let cursor, !isLoadingMore, !isLoading else { return }
-        let loadGeneration = generation
-        isLoadingMore = true
-        defer { isLoadingMore = false }
-        do {
-            let page = try await api.corpusWorks(tag: tag, cursor: cursor,
-                                                 r18: MuteStore.shared.hideR18 ? 0 : 2)
-            guard generation == loadGeneration, !Task.isCancelled else { return }
-            illusts.append(contentsOf: page.illusts); self.cursor = page.nextCursor
-        } catch is CancellationError {
-            return
-        } catch {
-            guard generation == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
-        }
-    }
-}
-
-struct CorpusTagWorksView: View {
-    let tag: String
-    @State private var vm: CorpusTagWorksVM
-    @State private var mute = MuteStore.shared
-    @Environment(\.pushRoute) private var push
-    @Environment(OnboardingStore.self) private var l10n
-    @Environment(\.rankPreview) private var preview
-
-    init(tag: String) { self.tag = tag; _vm = State(wrappedValue: CorpusTagWorksVM(tag: tag)) }
-
-    var body: some View {
-        let visible = mute.filter(vm.illusts)
-        IllustWaterfallList(
-            illusts: Array(visible.prefix(preview.limit)),
-            isLoading: vm.isLoading,
-            errorMessage: vm.errorMessage,
-            onRefresh: { await vm.load() },
-            onLoadMore: { await vm.loadMore() },
-            hasMore: !preview.gated && vm.cursor != nil,
-                prefiltered: true,
-                rankFooter: RankPreviewFooter(count: visible.count, next: vm.cursor != nil)
-        )
-        .overlay(alignment: .bottom) {
-            if let error = vm.errorMessage, !vm.illusts.isEmpty {
-                InlineError(message: error) { Task { await vm.load() } }
-                    .padding(8)
-            }
-        }
-        .navigationTitle(tag)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    if preview.gated { preview.open(.topic) }
-                    else { push(.corpusTopicAuthors(tag: tag)) }
-                } label: {
-                    Label(l10n.t(.corpusTopicAuthors), systemImage: "person.2")
-                }
-            }
-        }
-        .task { await vm.loadIfNeeded() }
     }
 }
 
@@ -982,13 +889,17 @@ private final class CorpusTopicUpdatesModel {
 
 struct CorpusTopicUpdatesView: View {
     let tags: [String]
+    var channel: VaultChannel?
+    @State private var editingChannel: VaultChannel?
+    @State private var store = VaultChannelStore()
     @State private var model = CorpusTopicUpdatesModel()
     @State private var mute = MuteStore.shared
     @State private var settings = AppSettingsStore.shared
     @Environment(OnboardingStore.self) private var l10n
 
     private var r18: Int { mute.hideR18 ? 0 : 2 }
-    private var excludeAI: Bool { settings.deleteAIIllust && settings.aiBlockExemptAuthorIds.isEmpty }
+    private var currentChannel: VaultChannel? { store.items.first { $0.id == channel?.id } ?? channel }
+    private var excludeAI: Bool { currentChannel?.excludeAI == true || (settings.deleteAIIllust && settings.aiBlockExemptAuthorIds.isEmpty) }
 
     var body: some View {
         let visible = mute.filter(model.items)
@@ -1013,14 +924,29 @@ struct CorpusTopicUpdatesView: View {
                     .padding(.horizontal, 12)
             }
         }
-        .task(id: [r18, excludeAI ? 1 : 0]) { await load() }
+        .task(id: [String(r18), String(excludeAI)] + (currentChannel?.tags ?? tags)) { await load() }
         .task(id: [model.nextRound, model.loading ? 1 : 0]) {
             if visible.isEmpty, !model.loading, model.hasMore, !model.failed { await more() }
         }
-        .navigationTitle(l10n.t(.corpusTopicUpdates))
+        .task(id: RankEntitlements.shared.owner) { editingChannel = nil; store.reload() }
+        .onAppear { store.reload() }
+        .navigationTitle(currentChannel?.name ?? l10n.t(.corpusTopicUpdates))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    editingChannel = currentChannel ?? VaultChannel(tags: VaultChannelStore.clean(tags))
+                } label: {
+                    Label(VaultCopy(tag: l10n.activeTag)(channel == nil ? "corpus_channel_save_from_topic" : "corpus_channel_menu_edit"),
+                          systemImage: channel == nil ? "plus" : "pencil")
+                }
+            }
+        }
+        .sheet(item: $editingChannel) { draft in
+            VaultChannelEditor(store: store, channel: draft, suggestions: VaultChannelStore.suggestions)
+        }
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func load() async { await model.reset(tags: tags, r18: r18, excludeAI: excludeAI) }
+    private func load() async { await model.reset(tags: VaultChannelStore.clean(currentChannel?.tags ?? tags), r18: r18, excludeAI: excludeAI) }
     private func more() async { await model.loadMore(r18: r18, excludeAI: excludeAI) }
 }

@@ -318,6 +318,10 @@ struct ArtlistEditor: View {
     @State private var pendingCrop: ArtlistCoverCropSource?
     @State private var coverError: String?
     @State private var loadedInitial = false
+    @State private var nsfw: Bool
+    @State private var groupID: Int64?
+    @State private var groups: [ArtlistGroup] = []
+    @State private var manageGroups = false
     private var copy: ArtlistCopy { .init(tag: l10n.activeTag) }
 
     init(list: Artlist?, initialCoverWork: Illust? = nil, saved: @escaping (Artlist) -> Void) {
@@ -325,6 +329,8 @@ struct ArtlistEditor: View {
         self.saved = saved
         self.initialCoverWork = initialCoverWork
         _name = State(initialValue: list?.name ?? "")
+        _nsfw = State(initialValue: list?.explicitNsfw ?? false)
+        _groupID = State(initialValue: list?.groupId)
         _description = State(initialValue: list?.description ?? "")
     }
 
@@ -335,6 +341,16 @@ struct ArtlistEditor: View {
                     Text(l10n.t(.artlistPublicHint)).font(.subheadline).foregroundStyle(Theme.v3Text2)
                     field(.artlistName, hint: .artlistNameHint, value: $name, lines: 1...1)
                     field(.artlistDescription, hint: .artlistDescriptionHint, value: $description, lines: 5...10)
+                    Toggle(copy.text("artlist_editor_rating_nsfw_title"), isOn: $nsfw)
+                    Text(copy.text(nsfw ? "artlist_editor_rating_nsfw_desc" : "artlist_editor_rating_sfw_desc"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    HStack {
+                        Picker(copy.text("artlist_editor_group_section"), selection: $groupID) {
+                            Text(copy.text("artlist_group_ungrouped")).tag(Int64?.none)
+                            ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
+                        }
+                        Button(copy.text("artlist_group_manage_short")) { manageGroups = true }
+                    }
                     coverControls
                     if let coverError { Text(coverError).font(.subheadline).foregroundStyle(Theme.v3Danger) }
                     if let error { Text(l10n.t(error)).font(.subheadline).foregroundStyle(Theme.v3Danger) }
@@ -355,6 +371,13 @@ struct ArtlistEditor: View {
                     Button(l10n.t(.actionCancel)) { dismiss() }
                 }
             }
+        }
+        .sheet(isPresented: $manageGroups) { ArtlistGroupManager(uid: uid, groups: $groups) }
+        .task {
+            if let loaded = try? await ArtlistAPI().groups(uid: uid) { groups = loaded }
+        }
+        .onChange(of: groups) { _, current in
+            if let groupID, !current.contains(where: { $0.id == groupID }) { self.groupID = nil }
         }
         .interactiveDismissDisabled(busy)
         .onDisappear { saveTask?.cancel() }
@@ -508,10 +531,11 @@ struct ArtlistEditor: View {
                 }
                 let updated: Artlist
                 if let list {
-                    updated = try await api.edit(uid: uid, id: list.id, restriction: restriction, name: trimmed, description: about, coverMediaID: media, clearCover: cleared ? true : nil)
+                    updated = try await api.edit(uid: uid, id: list.id, restriction: restriction, name: trimmed, description: about, coverMediaID: media, clearCover: cleared ? true : nil,
+                                                 isNsfw: nsfw, groupId: groupID, clearGroup: list.groupId != nil && groupID == nil ? true : nil)
                 } else {
                     let owner = KeychainTokenStore.shared.load()?.user?.name ?? ""
-                    updated = try await api.create(uid: uid, name: trimmed, description: about, owner: owner, requestID: requestID, coverMediaID: media)
+                    updated = try await api.create(uid: uid, name: trimmed, description: about, owner: owner, requestID: requestID, coverMediaID: media, isNsfw: nsfw, groupId: groupID)
                 }
                 ArtlistChanges.shared.revision += 1
                 dismiss()

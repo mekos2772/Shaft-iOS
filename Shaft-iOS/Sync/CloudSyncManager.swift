@@ -469,7 +469,7 @@ final class CloudSyncManager {
             guard let (revision, prepared) = try await MoonSettingsService.shared.prepare(owner: uid) else {
                 return .notFound
             }
-            let muteCount = prepared.mutedTags.count + prepared.mutedUsers.count +
+            let muteCount = prepared.mutedTags.count + prepared.allowedTags.count + prepared.mutedUsers.count +
                 prepared.mutedIllusts.count + prepared.mutedNovels.count
             let authorCount = prepared.authors.count
 
@@ -478,6 +478,7 @@ final class CloudSyncManager {
                 MuteStore.shared.mergeBackup(
                     users: prepared.mutedUsers,
                     tags: prepared.mutedTags,
+                    allowed: prepared.allowedTags,
                     illusts: prepared.mutedIllusts,
                     novels: prepared.mutedNovels
                 )

@@ -67,6 +67,7 @@ struct MuteTargetsSheet: View {
     let tags: [Tag]
     let user: PixivUser?
     @State private var mute = MuteStore.shared
+    @State private var conflict: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(OnboardingStore.self) private var l10n
 
@@ -88,7 +89,10 @@ struct MuteTargetsSheet: View {
                         let name = tag.name ?? ""
                         Toggle(isOn: Binding(
                             get: { mute.isTagMuted(name) },
-                            set: { _ in mute.toggleTag(name) }
+                            set: { enabled in
+                                if enabled && mute.hasAllowedTag(named: name) { conflict = name }
+                                else { mute.toggleTag(name) }
+                            }
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("# " + name)
@@ -100,6 +104,7 @@ struct MuteTargetsSheet: View {
                     }
                 }
             }
+            .confirmTagBlock($conflict)
             .navigationTitle(l10n.t(.artworkV3MuteSettings))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

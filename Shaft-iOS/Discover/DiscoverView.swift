@@ -119,7 +119,7 @@ struct DiscoverView: View {
                 }
 
                 otherCategories
-                shaftRankings
+                DiscoveryRanks(artworks: (vm.siteRecommend ?? []) + (vm.recentHot ?? []) + (vm.latest ?? []), refresh: artlistRefresh)
 
                 DiscoverSocialSection(onChat: { pushRoute(.chatRoomList) }, onCommunity: { pushRoute(.plaza) })
             }
@@ -178,41 +178,6 @@ struct DiscoverView: View {
                 chip(.webHome, "globe", .webHome)
                 chip(.fanboxEntry, "heart.fill", .fanboxHome)
                 chip(.niceFriendWorks, "person.crop.circle.badge.checkmark", .niceFriendWorks)
-                chip(.corpusLibrary, "magnifyingglass", .corpusLibrary)
-                chip(.novelLengthRank, "book.fill", .novelLengthRank)
-                chip(.trendingArtists, "flame.fill", .trendingArtists)
-                chip(.dailyRecommendations, "sparkles", .dailyRecommendations)
-            }
-            .padding(.horizontal, 20)
-        }
-    }
-
-    // Android keeps the shaft-api-v2 leaderboards in their own section. The
-    // separator is part of the page hierarchy, so ranking chips must not be
-    // mixed into the general category flow on iOS.
-    private var shaftRankings: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(l10n.t(.shaftRankings))
-                .font(.montserratBold(13))
-                .tracking(13 * 0.06)
-                .foregroundStyle(Theme.v3Text2)
-                .padding(.leading, 20)
-                .padding(.top, 24)
-                .padding(.bottom, 12)
-
-            FlowLayout(spacing: 9) {
-                chip(.artistRank, "person.fill", .artistRank(mode: "total"))
-                chip(.artistAvgRank, "star.fill", .artistRank(mode: "avg"))
-                chip(.viewRank, "eye.fill", .viewRank)
-                chip(.bookmarkRank, "heart.fill", .bookmarkRank(aiOnly: false))
-                chip(.aiRank, "sparkles", .bookmarkRank(aiOnly: true))
-                chip(.yearRank, "calendar", .yearRank)
-                chip(.tagRank, "tag.fill", .tagRank)
-                chip(.wallpaperRank, "photo.fill", .wallpaperRank)
-                chip(.seriesRank, "list.bullet.rectangle", .seriesRank)
-                chip(.monthRank, "sparkles.rectangle.stack", .monthRank)
-                chip(.sfwRank, "checkmark.circle.fill", .sfwRank)
-                chip(.ugoiraRank, "play.fill", .ugoiraRank)
             }
             .padding(.horizontal, 20)
         }

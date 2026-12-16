@@ -331,9 +331,12 @@ struct ZoomImagePage: View {
     /// handed a different image.
     @State private var loadedOriginal: URL?
 
-    init(large: URL?, original: URL?, onSingleTap: @escaping () -> Void = {}) {
+    let isCurrent: Bool
+
+    init(large: URL?, original: URL?, isCurrent: Bool = false, onSingleTap: @escaping () -> Void = {}) {
         self.large = large
         self.original = original
+        self.isCurrent = isCurrent
         self.onSingleTap = onSingleTap
         // Seed the FIRST frame synchronously from the memory cache: the zoom
         // present animates whatever the cover renders immediately, and an
@@ -395,6 +398,14 @@ struct ZoomImagePage: View {
             }
         }
         .task(id: original) { await load() }
+        .task(id: isCurrent && source != nil) {
+            guard isCurrent, source != nil, AppSettingsStore.shared.hapticContentSettledEnable else { return }
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.4)
+            do { try await Task.sleep(for: .milliseconds(58)) } catch { return }
+            if AppSettingsStore.shared.hapticContentSettledEnable {
+                UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.55)
+            }
+        }
         .onDisappear {
             // Page left the screen (viewer closed, or paged away): drop the
             // tile source so the next appearance re-decodes (disk-cached,

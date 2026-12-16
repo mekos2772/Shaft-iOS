@@ -10,7 +10,7 @@ struct RankAccessSpec: Equatable {
     let title: LocalizedKey
     let tier: RankMembership
     let benefit: String
-    var limit = 20
+    var limit = 30
 
     init?(_ route: AppRoute) {
         switch route {
@@ -20,8 +20,10 @@ struct RankAccessSpec: Equatable {
         case .ugoiraRank: self.init(.ugoiraRank, .pro, "ugoira")
         case .novelLengthRank: self.init(.novelLengthRank, .pro, "novel_length")
         case .trendingArtists: self.init(.trendingArtistsTitle, .pro, "trending_artists")
-        case .tagRank: self.init(.tagRank, .max, "tag", limit: 15)
-        case .corpusLibrary: self.init(.corpusLibrary, .max, "corpus_library")
+        case .tagRank: self.init(.tagRank, .max, "tag")
+        case .vaultSearch: self.init(.corpusLibrary, .pro, "corpus_search")
+        case .discoveryRank(let rank): self.init(.shaftRankings, .max, rank.rawValue)
+        case .vaultArtist, .vaultChannel, .corpusTopicUpdates, .corpusTopicAuthors, .corpusLibrary: self.init(.corpusLibrary, .max, "corpus_library")
         case .corpusTagDetail: self.init(.tagRank, .max, "tag")
         case .dailyRecommendations: self.init(.dailyRecommendations, .max, "daily_recommendations")
         case .artistRank("avg"): self.init(.artistAvgRankTitle, .max, "artist_avg")
@@ -30,7 +32,13 @@ struct RankAccessSpec: Equatable {
         }
     }
 
-    private init(_ title: LocalizedKey, _ tier: RankMembership, _ benefit: String, limit: Int = 20) {
+    @MainActor func displayTitle(_ l10n: OnboardingStore) -> String {
+        let copy = VaultCopy(tag: l10n.activeTag)
+        if benefit == "corpus_search" { return copy("corpus_search_gate_title") }
+        return DiscoveryRank(rawValue: benefit) == nil ? l10n.t(title) : copy(benefit + "_rank_title")
+    }
+
+    private init(_ title: LocalizedKey, _ tier: RankMembership, _ benefit: String, limit: Int = 30) {
         self.title = title
         self.tier = tier
         self.benefit = benefit
@@ -54,6 +62,10 @@ final class RankEntitlements {
         case "PRO": .pro
         default: .free
         }
+    }
+
+    func effectiveTier(at now: Date = .now) -> RankMembership {
+        plan?.ownedExpiresAt.map { Double($0) / 1000 <= now.timeIntervalSince1970 } == true ? .free : tier
     }
 
     func activate(_ uid: Int64) {
@@ -96,6 +108,11 @@ struct RankPreview {
     var spec: RankAccessSpec?
     var gated = false
     var open: (Reason) -> Void = { _ in }
+    var maxGated = false
+    var requestMax: (Reason) -> Void = { _ in }
+    var vault: RankPreview {
+        RankPreview(spec: RankAccessSpec(.corpusLibrary), gated: maxGated, open: requestMax)
+    }
     var limit: Int { gated ? spec?.limit ?? .max : .max }
 
     func hasLockedRows(count: Int, next: Bool) -> Bool {
@@ -118,19 +135,50 @@ struct RankAccessHost: ViewModifier {
     let route: AppRoute
     @State private var state = RankEntitlements.shared
     @State private var reason: RankPreview.Reason?
+    @State private var maxRequested = false
     @State private var now = Date.now
     @Environment(OnboardingStore.self) private var l10n
     @Environment(\.pushRoute) private var push
     @Environment(\.scenePhase) private var scenePhase
 
+    private var requiresFullAccess: Bool {
+        switch route {
+        case .vaultChannel, .corpusTopicUpdates, .corpusTopicAuthors: true
+        default: false
+        }
+    }
+
     func body(content: Content) -> some View {
         if let spec = RankAccessSpec(route) {
-            let tier = state.plan?.ownedExpiresAt.map { Double($0) / 1000 <= now.timeIntervalSince1970 } == true ? .free : state.tier
+            let tier = state.effectiveTier(at: now)
             let gated = state.enabled && tier < spec.tier
-            content
-                .environment(\.rankPreview, .init(spec: spec, gated: gated, open: { reason = $0 }))
-                .sheet(item: $reason) { upgrade(spec, reason: $0, tier: tier) }
-                .onChange(of: gated) { _, locked in if !locked { reason = nil } }
+            Group {
+                if gated && requiresFullAccess {
+                    let copy = VaultCopy(tag: l10n.activeTag)
+                    ContentUnavailableView {
+                        Label(spec.displayTitle(l10n), systemImage: "lock")
+                    } description: {
+                        Text(copy("rank_gate_benefit_corpus_library"))
+                    } actions: {
+                        Button(copy("rank_gate_footer_cta_max")) { reason = .topic }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    content
+                }
+            }
+                .environment(\.rankPreview, .init(spec: spec, gated: gated,
+                                                 open: { maxRequested = false; reason = $0 },
+                                                 maxGated: state.enabled && tier < .max,
+                                                 requestMax: { maxRequested = true; reason = $0 }))
+                .sheet(item: $reason) { trigger in
+                    let requested = maxRequested ? RankAccessSpec(.corpusLibrary) ?? spec : spec
+                    upgrade(requested, reason: trigger, tier: tier)
+                }
+                .onChange(of: tier) { _, current in
+                    if current >= (maxRequested ? .max : spec.tier) { reason = nil }
+                }
+                .onChange(of: state.enabled) { _, enabled in if !enabled { reason = nil } }
                 .task(id: scenePhase) {
                     if scenePhase == .active { await state.refresh(plazaCurrentUID()) }
                 }
@@ -148,29 +196,35 @@ struct RankAccessHost: ViewModifier {
     }
 
     private func upgrade(_ spec: RankAccessSpec, reason: RankPreview.Reason, tier: RankMembership) -> some View {
-        let copy = PlazaCopy(tag: l10n.activeTag)
-        let subject = reason == .pagination ? l10n.t(spec.title) : spec.tier.label
+        let copy = VaultCopy(tag: l10n.activeTag)
+        let subject = reason == .pagination ? spec.displayTitle(l10n) : spec.tier.label
         return NavigationStack {
             Form {
                 Section {
-                    Text(copy.format("rank_gate_sheet_title_\(reason.rawValue)", subject)).font(.title2.bold())
-                    Text(copy.text("rank_gate_benefit_\(spec.benefit)"))
-                    Text(copy.format(plazaCurrentUID() == 0 ? "rank_gate_sheet_status_guest" :
+                    Text(copy("rank_gate_sheet_title_\(reason.rawValue)", subject)).font(.title2.bold())
+                    Text(copy(spec.benefit == "corpus_search" ? "corpus_search_gate_benefit" : "rank_gate_benefit_\(spec.benefit)"))
+                    Text(copy(plazaCurrentUID() == 0 ? "rank_gate_sheet_status_guest" :
                                         tier == .pro ? "rank_gate_sheet_status_pro_to_max" : "rank_gate_sheet_status_free", String(spec.limit)))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
-                Section {
-                    let key = spec.tier == .pro ? "pro" : "max"
-                    Text(copy.text("rank_gate_sheet_perk_ranks_\(key)"))
-                    Text(copy.text("rank_gate_sheet_perk_quota_\(key)"))
+                ForEach(["pro", "max"], id: \.self) { key in
+                    Section {
+                        Text(copy("rank_gate_sheet_plan_summary_\(key)")).font(.headline)
+                        Text(copy("rank_gate_sheet_perk_ranks_\(key)"))
+                        Text(copy("rank_gate_sheet_perk_quota_\(key)"))
+                        if key == "pro", spec.tier == .max {
+                            Text(copy("rank_gate_sheet_perk_current_excluded", spec.displayTitle(l10n)))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } header: { Text(key.uppercased()) }
                 }
                 Section {
-                    Button(copy.format(tier == .pro ? "rank_gate_sheet_cta_upgrade" : "rank_gate_sheet_cta_unlock", spec.tier.label)) {
+                    Button(copy(tier == .pro ? "rank_gate_sheet_cta_upgrade" : "rank_gate_sheet_cta_unlock", spec.tier.label)) {
                         self.reason = nil
                         push(.searchUsage)
                     }
                     if state.referralEnabled {
-                        Button(copy.text("rank_gate_sheet_cta_referral")) {
+                        Button(copy("rank_gate_sheet_cta_referral")) {
                             self.reason = nil
                             push(.referral())
                         }
@@ -179,7 +233,7 @@ struct RankAccessHost: ViewModifier {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(copy.text("rank_gate_sheet_close")) { self.reason = nil }
+                    Button(copy("rank_gate_sheet_close")) { self.reason = nil }
                 }
             }
         }
@@ -195,13 +249,13 @@ struct RankPreviewFooter: View {
 
     var body: some View {
         if let spec = preview.spec, preview.hasLockedRows(count: count, next: next) {
-            let copy = PlazaCopy(tag: l10n.activeTag)
+            let copy = VaultCopy(tag: l10n.activeTag)
             let tier = spec.tier == .pro ? "pro" : "max"
             VStack(alignment: .leading, spacing: 8) {
-                Text(copy.format("rank_gate_preview_hint", String(min(count, spec.limit)))).font(.footnote)
-                Text(copy.format("rank_gate_headline_\(tier)", l10n.t(spec.title))).font(.headline)
-                Text(copy.text("rank_gate_benefit_\(spec.benefit)")).foregroundStyle(.secondary)
-                Button(copy.text("rank_gate_footer_cta_\(tier)")) { preview.open(.pagination) }
+                Text(copy("rank_gate_preview_hint", String(min(count, spec.limit)))).font(.footnote)
+                Text(copy("rank_gate_headline_\(tier)", spec.displayTitle(l10n))).font(.headline)
+                Text(copy(spec.benefit == "corpus_search" ? "corpus_search_gate_benefit" : "rank_gate_benefit_\(spec.benefit)")).foregroundStyle(.secondary)
+                Button(copy("rank_gate_footer_cta_\(tier)")) { preview.open(.pagination) }
                     .buttonStyle(.borderedProminent)
                     .frame(minHeight: 44)
             }

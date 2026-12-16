@@ -1,0 +1,292 @@
+import Foundation
+import CryptoKit
+
+struct VaultCopy {
+    let tag: String
+    fileprivate static let values: [String: [String: String]] = {
+        guard let url = Bundle.main.url(forResource: "discovery-v3", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: [String: String]].self, from: data)) ?? [:]
+    }()
+
+    func callAsFunction(_ key: String, _ args: String...) -> String {
+        let table = Self.values
+        let text = table[tag]?[key] ?? table["en"]?[key] ?? table["zh-Hans"]?[key] ?? PlazaCopy(tag: tag).text(key)
+        return args.enumerated().reduce(text) { result, arg in
+            result.replacingOccurrences(of: "%\(arg.offset + 1)$s", with: arg.element)
+                .replacingOccurrences(of: "%\(arg.offset + 1)$d", with: arg.element)
+        }.replacingOccurrences(of: "%%", with: "%")
+    }
+}
+
+enum DiscoveryRank: String, Codable, Sendable, Hashable, CaseIterable {
+    case conversion = "conversion_works", single = "single_works", gallery = "gallery_works", consistent = "consistent_artists"
+
+    var options: [String] {
+        switch self {
+        case .conversion: ["all", "gem"]
+        case .single: ["all", "original", "recent"]
+        case .gallery: ["8p", "15p", "story"]
+        case .consistent: ["p50", "hit_rate", "p25"]
+        }
+    }
+}
+
+struct VaultFilters: Hashable {
+    var kind = "illust"
+    var sort = "popular"
+    var minimum = 0
+    var excludeAI = false
+    static let thresholds = [0, 1000, 5000, 10000, 30000]
+    var previewable: Bool { self == Self() }
+}
+
+struct VaultSearchFilters: Hashable {
+    var kind = "illust"
+    var rating = ""
+    var ai = ""
+    var length = ""
+    var tag = ""
+    var time = ""
+    var year = Calendar.current.component(.year, from: Date())
+    var month = Calendar.current.component(.month, from: Date())
+
+    var required: RankMembership {
+        if time == "year" { return .max }
+        return time == "month" || !tag.isEmpty || (kind == "novel" && !length.isEmpty) ? .pro : .free
+    }
+    var parameters: [String: String] {
+        var params = ["type": kind, "restrict": rating, "tag": tag]
+        if kind == "novel" { params["length"] = length } else { params["ai"] = ai }
+        if time == "month" { params["month"] = String(format: "%04d-%02d", year, month) }
+        if time == "year" { params["year"] = String(year) }
+        return params.filter { !$0.value.isEmpty }
+    }
+}
+
+enum VaultSelector: Hashable {
+    case all, tag(String), keyword(String), artist(Int64)
+}
+
+enum VaultQuery: Hashable {
+    case corpus(VaultSelector, VaultFilters)
+    case works(String, VaultSearchFilters)
+    case artists(String, average: Bool)
+    case rank(DiscoveryRank, String)
+
+    var path: String {
+        switch self {
+        case .corpus: "/v1/corpus/works"
+        case .works: "/api/v1/discover/most-bookmarked"
+        case .artists: "/api/v1/discover/artists"
+        case .rank(let rank, _): "/v1/discover/" + rank.rawValue.replacingOccurrences(of: "_", with: "-")
+        }
+    }
+
+    func parameters(r18: Int, cursor: String?) -> [String: String] {
+        var params = ["limit": "30", "r18": String(r18)]
+        if let cursor { params["cursor"] = cursor }
+        switch self {
+        case let .corpus(selector, filter):
+            switch selector {
+            case .all: break
+            case .artist(let id): params["artist"] = String(id)
+            case .tag(let tag): params["tag"] = tag
+            case .keyword(let keyword): params["keyword"] = keyword
+            }
+            params["kind"] = filter.kind
+            params["sort"] = filter.sort == "shelf" && params["keyword"] == nil ? "popular" : filter.sort
+            if filter.minimum > 0 { params["min_bookmarks"] = String(filter.minimum) }
+            if filter.excludeAI { params["ai"] = "exclude" }
+        case let .works(q, filter):
+            params = filter.parameters
+            params["q"] = q
+            params["limit"] = "30"
+            if r18 == 0 { params["restrict"] = "sfw" }
+        case let .artists(q, average):
+            params = ["q": q, "sort": average ? "avg" : "total", "limit": "30"]
+        case let .rank(board, option):
+            switch board {
+            case .consistent:
+                params["sort"] = option
+                params["kind"] = "illust"
+                params["min_works"] = "20"
+            case .gallery: params["tier"] = option
+            default: params["scope"] = option
+            }
+        }
+        return params
+    }
+
+    func validNext(_ raw: String?, base: URL = ShaftEventsConfig.baseURL) -> String? {
+        guard let raw, let url = URLComponents(string: raw),
+              url.scheme == base.scheme, url.host == base.host, url.port == base.port,
+              url.user == nil, url.password == nil, url.fragment == nil,
+              url.percentEncodedPath == base.path + path else { return nil }
+        let offsets = url.queryItems?.filter { $0.name == "offset" } ?? []
+        guard offsets.count == 1, let value = Int(offsets[0].value ?? ""), (1...10000).contains(value) else { return nil }
+        return raw
+    }
+
+    static func validText(_ text: String, limit: Int) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.utf16.count <= limit &&
+        !text.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
+    }
+}
+
+struct VaultPage {
+    var illusts: [Illust] = []
+    var novels: [Novel] = []
+    var artists: [ArtistRankItem] = []
+    var badges: [Int64: String] = [:]
+    var next: String?
+    var incomplete = false
+    var preview = false
+    var count: Int { illusts.count + novels.count + artists.count }
+
+    mutating func append(_ page: Self) {
+        var works = Set(illusts.map(\.id)), books = Set(novels.map(\.id)), users = Set(artists.map(\.id))
+        illusts += page.illusts.filter { $0.id > 0 && works.insert($0.id).inserted }
+        novels += page.novels.filter { $0.id > 0 && books.insert($0.id).inserted }
+        artists += page.artists.filter { $0.id > 0 && users.insert($0.id).inserted }
+        badges.merge(page.badges) { _, new in new }
+        next = page.next
+        incomplete = incomplete || page.incomplete
+        preview = page.preview
+    }
+}
+
+struct VaultStats: Decodable {
+    struct Window: Decodable {
+        let total_events: Int64?
+        let active_clients: Int64?
+    }
+    let windows: [String: Window]
+    let last_aggregate_at: Int64?
+}
+
+extension ShaftApiV2Client {
+    func vaultStats() async throws -> VaultStats {
+        let data = try await getData(path: "/api/v1/trending/stats", query: [])
+        return try JSONDecoder().decode(VaultStats.self, from: data)
+    }
+
+    func vault(_ query: VaultQuery, r18: Int, cursor: String?) async throws -> VaultPage {
+        let params = query.parameters(r18: r18, cursor: cursor).map { URLQueryItem(name: $0.key, value: $0.value) }
+        let data: Data
+        switch query {
+        case .artists, .works:
+            if let cursor {
+                guard let valid = query.validNext(cursor), let url = URL(string: valid) else { throw ShaftApiError.badURL }
+                data = try await getData(url: url)
+            } else {
+                data = try await getData(path: query.path, query: params)
+            }
+        default: data = try await getCorpusData(path: query.path, query: params)
+        }
+        return try Self.decodeVault(data, query: query)
+    }
+
+    static func decodeVault(_ data: Data, query: VaultQuery) throws -> VaultPage {
+        let root = try jsonObject(data)
+        var page = VaultPage(next: nonEmptyString(root["next_cursor"]), incomplete: !complete(root),
+                             preview: root["preview"] as? Bool == true)
+        let decoder = JSONDecoder()
+        switch query {
+        case .artists, .rank(.consistent, _):
+            let artists = try decodeArtists(data)
+            page.artists = artists.items
+            if case .artists = query { page.next = query.validNext(artists.nextUrl) }
+            for row in objects(root["user_previews"]) {
+                if let user = row["user"] as? [String: Any], let id = int64(user["id"]) {
+                    page.badges[id] = nonEmptyString(row["badge_text"])
+                }
+            }
+        case .works(_, let filter):
+            let works = decodeRankWorks(data, type: filter.kind, scoreKey: .bookmarkCount)
+            page.illusts = works.illusts
+            page.novels = works.novels
+            page.next = query.validNext(works.nextUrl)
+        default:
+            for row in objects(root["illusts"] ?? root["items"]) {
+                guard let work = decodeBean(row["bean"] ?? row, as: Illust.self, dec: decoder) else { continue }
+                page.illusts.append(work)
+                page.badges[work.id] = nonEmptyString(row["badge_text"])
+            }
+            page.novels = objects(root["novels"]).compactMap { decodeBean($0, as: Novel.self, dec: decoder) }
+        }
+        if case .corpus(.artist(let id), _) = query {
+            page.illusts.removeAll { $0.user?.id != id }
+            page.novels.removeAll { $0.user?.id != id }
+        }
+        return page
+    }
+}
+
+// Keep ticket requests and authenticated reads bound to the account that started them.
+actor RankTicketStore {
+    static let shared = RankTicketStore()
+    struct Ticket: Decodable {
+        let ticket: String?
+        let ttlSec: Int?
+    }
+    private var cached: (uid: Int64, value: String, until: Date)?
+    private var pending: [Int64: (id: UUID, task: Task<Ticket, Error>)] = [:]
+
+    func value(uid: Int64, rejecting: String? = nil) async -> String? {
+        guard uid > 0 else { return nil }
+        if let rejecting, cached?.uid == uid, cached?.value == rejecting { cached = nil }
+        if let cached, cached.uid == uid, cached.until > Date(), cached.value != rejecting { return cached.value }
+        let entry: (id: UUID, task: Task<Ticket, Error>)
+        if let existing = pending[uid], rejecting == nil {
+            entry = existing
+        } else {
+            let fresh = (UUID(), Task<Ticket, Error> {
+                try await ArtlistAPI().request("v1/entitlement/rank-ticket", uid: uid)
+            })
+            pending[uid] = fresh
+            entry = fresh
+        }
+        defer { if pending[uid]?.id == entry.id { pending[uid] = nil } }
+        guard let result = try? await entry.task.value, let value = result.ticket, !value.isEmpty else { return nil }
+        if value != rejecting {
+            let ttl = max(0, Double(result.ttlSec ?? 0) - 30)
+            cached = (uid, value, Date().addingTimeInterval(ttl))
+        }
+        return value
+    }
+}
+
+final class RankRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+enum VaultPolicy {
+    private static func normalized(_ text: String) -> String {
+        let value = text.precomposedStringWithCompatibilityMapping.lowercased()
+        return String(value.unicodeScalars.filter {
+            !$0.properties.isWhitespace && $0.properties.generalCategory != .format &&
+            !CharacterSet.punctuationCharacters.contains($0)
+        })
+    }
+
+    static let terms: [String] = {
+        func bytes(_ text: String) -> [UInt8] {
+            stride(from: 0, to: text.count, by: 2).compactMap { UInt8(text.dropFirst($0).prefix(2), radix: 16) }
+        }
+        guard let data = VaultCopy.values["policy"], let a = data["a"], let b = data["b"],
+              let payload = Data(base64Encoded: data["payload"] ?? ""),
+              let box = try? AES.GCM.SealedBox(combined: payload),
+              let clear = try? AES.GCM.open(box, using: SymmetricKey(data: Data(zip(bytes(a), bytes(b)).map(^)))) else { return [] }
+        return String(decoding: clear, as: UTF8.self).split(whereSeparator: \.isNewline)
+            .map { normalized(String($0)) }.filter { !$0.isEmpty }
+    }()
+
+    static func withheld(_ text: String) -> Bool {
+        let value = normalized(text)
+        return !value.isEmpty && (terms.isEmpty || terms.contains { value.contains($0) })
+    }
+}
