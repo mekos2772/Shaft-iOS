@@ -1,0 +1,63 @@
+name: Build unsigned Shaft IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-ipa.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Xcode and install Metal component if needed
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          if ! xcrun -sdk iphoneos metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+      - name: Build iOS device application
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project Shaft-iOS.xcodeproj -scheme Shaft-iOS \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/shaft-build" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            build
+      - name: Package and validate unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/shaft-build/Build/Products/Release-iphoneos/Shaft-iOS.app"
+          test -d "$app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          file "$app/$executable"
+          lipo -verify_arch arm64 "$app/$executable"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          ditto "$app" "$RUNNER_TEMP/ipa/Payload/Shaft-iOS.app"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/dist/Shaft-iOS.ipa" Payload)
+          unzip -tq "$GITHUB_WORKSPACE/dist/Shaft-iOS.ipa"
+          shasum -a 256 "$GITHUB_WORKSPACE/dist/Shaft-iOS.ipa"
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shaft-iOS-unsigned
+          path: dist/Shaft-iOS.ipa
+          if-no-files-found: error
+          retention-days: 7
