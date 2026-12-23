@@ -65,7 +65,7 @@ jobs:
           test -d "$app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
           file "$app/$executable"
-          lipo -verify_arch arm64 "$app/$executable"
+          xcrun lipo "$app/$executable" -verify_arch arm64
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           ditto "$app" "$RUNNER_TEMP/ipa/Payload/Shaft-iOS.app"
           mkdir -p "$GITHUB_WORKSPACE/dist"
