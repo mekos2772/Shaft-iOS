@@ -19,6 +19,23 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Apply Xcode 26 Swift type-check compatibility fixes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          patches = json.loads(r'''[["Shaft-iOS/Filter/ImageFilters.swift","        let d = (0..<(n - 1)).map { (ys[$0 + 1] - ys[$0]) / (xs[$0 + 1] - xs[$0]) }","        let d: [Float] = (0..<(n - 1)).map { i -> Float in\n            let dy: Float = ys[i + 1] - ys[i]\n            let dx: Float = xs[i + 1] - xs[i]\n            return dy / dx\n        }"],["Shaft-iOS/Filter/ImageFilters.swift","            let p0 = (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h * m[i]\n            return p0 + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h * m[i + 1]","            let h00: Float = (2 * t3 - 3 * t2) + 1\n            let h10: Float = (t3 - 2 * t2) + t\n            let h01: Float = -2 * t3 + 3 * t2\n            let h11: Float = t3 - t2\n            let a0: Float = h00 * ys[i]\n            let a1: Float = (h10 * h) * m[i]\n            let p0: Float = a0 + a1\n            let a2: Float = h01 * ys[i + 1]\n            let a3: Float = (h11 * h) * m[i + 1]\n            return (p0 + a2) + a3"],["Shaft-iOS/NovelReader/NovelReaderV3View.swift","    var body: some View {\n        GeometryReader { proxy in","    private var readerStage: some View {\n        GeometryReader { proxy in"],["Shaft-iOS/NovelReader/NovelReaderV3View.swift","        }\n        .statusBarHidden(settings.immersive)","        }\n    }\n\n    private var readerLifecycle: some View {\n        readerStage\n        .statusBarHidden(settings.immersive)"],["Shaft-iOS/NovelReader/NovelReaderV3View.swift","        .onDisappear { vm.flushPendingProgress() }\n        .onChange(of: scenePhase)","        .onDisappear { vm.flushPendingProgress() }\n    }\n\n    private var readerStateChanges: some View {\n        readerLifecycle\n        .onChange(of: scenePhase)"],["Shaft-iOS/NovelReader/NovelReaderV3View.swift","        .onChange(of: vm.exportedFileURL) {\n            if let url = vm.exportedFileURL {\n                vm.exportedFileURL = nil\n                activeSheet = .share(url)\n            }\n        }\n        .sheet(item: $activeSheet)","        .onChange(of: vm.exportedFileURL) {\n            handleExportedFile()\n        }\n    }\n\n    var body: some View {\n        readerStateChanges\n        .sheet(item: $activeSheet)"],["Shaft-iOS/NovelReader/NovelReaderV3View.swift","    private var isLoaded: Bool {","    private func handleExportedFile() {\n        if let url = vm.exportedFileURL {\n            vm.exportedFileURL = nil\n            activeSheet = ReaderSheet.share(url)\n        }\n    }\n\n    private var isLoaded: Bool {"]]''')
+          for filename, before, after in patches:
+              path = Path(filename)
+              source = path.read_text(encoding="utf-8")
+              if source.count(before) != 1:
+                  raise SystemExit(f"Unexpected source in {filename}; compatibility patch aborted")
+              path.write_text(source.replace(before, after, 1), encoding="utf-8")
+          print("Applied scoped Swift type-checking refactors to the temporary checkout")
+          PY
+          git diff --stat
       - name: Check Xcode and install Metal component if needed
         shell: bash
         run: |
